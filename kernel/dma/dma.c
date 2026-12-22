@@ -2,6 +2,7 @@
 
 #include <arch/memory/layout.h>
 #include <common/memory.h>
+#include <memory/frame.h>
 #include <memory/kmem_cache.h>
 #include <memory/pmm.h>
 #include <memory/vmm.h>
@@ -346,7 +347,7 @@ void dma_ctx_release(struct dma_ctx* ctx) {
 static enum dma_result alloc_coherent_iommu(struct dma_ctx* ctx,
                                             struct dma_buffer* buffer,
                                             size_t alignment) {
-  // The syscall layer maps a buffer from one physical address, so keep it
+  // The buffer has a single CPU address in the direct map, so it must be
   // contiguous even though the IOMMU does not need it to be.
   enum pmm_result pmm_res =
       alignment == PMM_FRAME_SIZE
@@ -552,6 +553,46 @@ static enum dma_result map_pages(struct dma_ctx* ctx, uintptr_t virt,
   return DMA_OK;
 }
 
+static unsigned direction_permissions(enum dma_direction direction) {
+  return (direction != DMA_FROM_DEVICE ? IOMMU_READ : 0) |
+         (direction != DMA_TO_DEVICE ? IOMMU_WRITE : 0);
+}
+
+static bool direction_valid(enum dma_direction direction) {
+  return direction == DMA_TO_DEVICE || direction == DMA_FROM_DEVICE ||
+         direction == DMA_BIDIRECTIONAL;
+}
+
+// Reserve device addresses for memory starting at an offset into a page.
+static enum dma_result create_iommu_mapping(struct dma_ctx* ctx, size_t offset,
+                                            size_t size,
+                                            struct dma_mapping** out) {
+  struct dma_mapping* mapping = kmem_cache_zalloc(&mapping_cache);
+  if (mapping == NULL) {
+    return DMA_ERROR_NO_MEMORY;
+  }
+  enum dma_result result =
+      ctx_alloc_iova(ctx, align_up(offset + size, PMM_FRAME_SIZE),
+                     PMM_FRAME_SIZE, &mapping->iova);
+  if (result != DMA_OK) {
+    kmem_cache_free(&mapping_cache, mapping);
+    return result;
+  }
+  mapping->ctx = ctx;
+  mapping->device_addr = mapping->iova.start + offset;
+  mapping->size = size;
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  *out = mapping;
+  return DMA_OK;
+}
+
+// Undo a mapping whose pages could not all be mapped. If that fails too, it is
+// leaked so that its device addresses stay unused.
+static enum dma_result abandon_mapping(struct dma_mapping* mapping,
+                                       enum dma_result result) {
+  return dma_unmap(mapping) == DMA_OK ? result : DMA_ERROR_INTERNAL;
+}
+
 static enum dma_result map_iommu(struct dma_ctx* ctx,
                                  const struct dma_memory* memory,
                                  enum dma_direction direction,
@@ -562,34 +603,36 @@ static enum dma_result map_iommu(struct dma_ctx* ctx,
       memory->size > SIZE_MAX - offset - (PMM_FRAME_SIZE - 1)) {
     return DMA_ERROR_NOT_ADDRESSABLE;
   }
-  size_t bytes = align_up(offset + memory->size, PMM_FRAME_SIZE);
-  unsigned permissions = 0;
-  if (direction != DMA_FROM_DEVICE) {
-    permissions |= IOMMU_READ;
+  struct dma_mapping* mapping;
+  enum dma_result result =
+      create_iommu_mapping(ctx, offset, memory->size, &mapping);
+  if (result != DMA_OK) {
+    return result;
   }
-  if (direction != DMA_TO_DEVICE) {
-    permissions |= IOMMU_WRITE;
+  result = map_pages(ctx, virt - offset, &mapping->iova,
+                     direction_permissions(direction));
+  if (result != DMA_OK) {
+    return abandon_mapping(mapping, result);
   }
+  *out = mapping;
+  return DMA_OK;
+}
 
+static enum dma_result map_direct(struct dma_ctx* ctx, uintptr_t phys,
+                                  size_t size, struct dma_mapping** out) {
+  dma_addr_t addr;
+  if (!direct_address(ctx, phys, size, &addr)) {
+    return DMA_ERROR_NOT_ADDRESSABLE;
+  }
   struct dma_mapping* mapping = kmem_cache_zalloc(&mapping_cache);
   if (mapping == NULL) {
     return DMA_ERROR_NO_MEMORY;
   }
-  enum dma_result result =
-      ctx_alloc_iova(ctx, bytes, PMM_FRAME_SIZE, &mapping->iova);
-  if (result != DMA_OK) {
-    kmem_cache_free(&mapping_cache, mapping);
-    return result;
-  }
   mapping->ctx = ctx;
-  mapping->device_addr = mapping->iova.start + offset;
-  mapping->size = memory->size;
+  mapping->device_addr = addr;
+  mapping->size = size;
   __atomic_thread_fence(__ATOMIC_SEQ_CST);
-  result = map_pages(ctx, virt - offset, &mapping->iova, permissions);
-  if (result != DMA_OK) {
-    // On failure the mapping is leaked so its device addresses stay unused.
-    return dma_unmap(mapping) == DMA_OK ? result : DMA_ERROR_INTERNAL;
-  }
+  ctx_add_object(ctx);
   *out = mapping;
   return DMA_OK;
 }
@@ -598,9 +641,7 @@ enum dma_result dma_map(struct dma_ctx* ctx, const struct dma_memory* memory,
                         enum dma_direction direction,
                         struct dma_mapping** out) {
   if (ctx == NULL || memory == NULL || memory->cpu_addr == NULL ||
-      memory->size == 0 || out == NULL ||
-      (direction != DMA_TO_DEVICE && direction != DMA_FROM_DEVICE &&
-       direction != DMA_BIDIRECTIONAL)) {
+      memory->size == 0 || out == NULL || !direction_valid(direction)) {
     return DMA_ERROR_INVALID_INPUT;
   }
   *out = NULL;
@@ -614,19 +655,45 @@ enum dma_result dma_map(struct dma_ctx* ctx, const struct dma_memory* memory,
   if (!memory_contiguous(memory, &phys)) {
     return DMA_ERROR_NOT_ADDRESSABLE;
   }
-  dma_addr_t addr;
-  if (!direct_address(ctx, phys, memory->size, &addr)) {
-    return DMA_ERROR_NOT_ADDRESSABLE;
+  return map_direct(ctx, phys, memory->size, out);
+}
+
+enum dma_result dma_map_frame(struct dma_ctx* ctx,
+                              const struct frame_view* view,
+                              enum dma_direction direction,
+                              struct dma_mapping** out) {
+  if (ctx == NULL || view == NULL || view->size == 0 || out == NULL ||
+      !direction_valid(direction)) {
+    return DMA_ERROR_INVALID_INPUT;
   }
-  struct dma_mapping* mapping = kmem_cache_zalloc(&mapping_cache);
-  if (mapping == NULL) {
-    return DMA_ERROR_NO_MEMORY;
+  *out = NULL;
+  if (!ctx->coherent) {
+    return DMA_ERROR_UNSUPPORTED;
   }
-  mapping->ctx = ctx;
-  mapping->device_addr = addr;
-  mapping->size = memory->size;
-  __atomic_thread_fence(__ATOMIC_SEQ_CST);
-  ctx_add_object(ctx);
+  struct frame_cursor cursor =
+      frame_range(view->frame, view->offset, view->size);
+  phys_addr_t phys;
+  size_t part;
+  if (ctx->domain == NULL) {
+    part = frame_next(&cursor, &phys);
+    return part == view->size ? map_direct(ctx, phys, part, out)
+                              : DMA_ERROR_NOT_ADDRESSABLE;
+  }
+
+  struct dma_mapping* mapping;
+  enum dma_result result = create_iommu_mapping(ctx, 0, view->size, &mapping);
+  if (result != DMA_OK) {
+    return result;
+  }
+  dma_addr_t at = mapping->iova.start;
+  while ((part = frame_next(&cursor, &phys)) != 0) {
+    enum iommu_result mapped = iommu_map(ctx->domain, at, phys, part,
+                                         direction_permissions(direction));
+    if (mapped != IOMMU_OK) {
+      return abandon_mapping(mapping, from_iommu_result(mapped));
+    }
+    at += part;
+  }
   *out = mapping;
   return DMA_OK;
 }

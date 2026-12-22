@@ -4,9 +4,11 @@
 #include <arch/memory/paging.h>
 #include <arch/user.h>
 #include <common/memory.h>
+#include <common/syscall.h>
+#include <memory/frame.h>
 #include <memory/kmem_cache.h>
 #include <memory/pmm.h>
-#include <memory/vmm.h>
+#include <memory/user_space.h>
 #include <sync/spinlock.h>
 #define KERNEL_STACK_SIZE (16 * 1024)
 
@@ -59,25 +61,17 @@ struct task* task_create(struct process* proc, uintptr_t entry_point,
   task->user_stack_base = user_stack_base;
   task->user_stack_size = USER_STACK_SIZE;
 
-  size_t user_stack_frames = USER_STACK_SIZE / PMM_FRAME_SIZE;
-  uintptr_t user_stack_phys;
-
-  if (pmm_alloc(user_stack_frames, &user_stack_phys) != PMM_OK) {
-    pmm_free(kernel_stack_phys, kernel_stack_frames);
-
-    bool rollback_irq = spin_lock_irqsave(&proc->lock);
-    proc->ref_count--;
-    spin_unlock_irqrestore(&proc->lock, rollback_irq);
-
-    kmem_cache_free(&task_cache, task);
-    return NULL;
+  struct frame_object* user_stack =
+      frame_create(USER_STACK_SIZE / PMM_FRAME_SIZE);
+  int map_result = SYS_ERR_NO_MEM;
+  if (user_stack != NULL) {
+    map_result = user_space_map_frame(
+        &proc->memory_space, user_stack_base,
+        (struct frame_view){.frame = user_stack, .size = USER_STACK_SIZE},
+        PAGE_USER | PAGE_READ | PAGE_WRITE);
+    frame_release(user_stack);
   }
-
-  memory_set((void*)arch_phys_to_virt(user_stack_phys), 0, USER_STACK_SIZE);
-
-  if (vmm_map(&proc->memory_space, user_stack_base, user_stack_phys,
-              USER_STACK_SIZE, PAGE_USER | PAGE_READ | PAGE_WRITE) != VMM_OK) {
-    pmm_free(user_stack_phys, user_stack_frames);
+  if (map_result != SYS_OK) {
     pmm_free(kernel_stack_phys, kernel_stack_frames);
 
     bool rollback_irq = spin_lock_irqsave(&proc->lock);
@@ -109,13 +103,8 @@ void task_destroy(struct task* task) {
 
   if (task->user_stack_base != 0 && task->user_stack_size != 0 &&
       task->process != NULL) {
-    phys_addr_t stack_phys = 0;
-    if (vmm_translate(&task->process->memory_space, task->user_stack_base,
-                      &stack_phys) == VMM_OK) {
-      vmm_unmap(&task->process->memory_space, task->user_stack_base,
-                task->user_stack_size);
-      pmm_free(stack_phys, task->user_stack_size / PMM_FRAME_SIZE);
-    }
+    user_space_unmap(&task->process->memory_space, task->user_stack_base,
+                     task->user_stack_size);
   }
 
   if (task->kernel_stack_base != 0 && task->kernel_stack_size != 0) {

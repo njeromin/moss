@@ -100,6 +100,7 @@ enum pmm_result pmm_init(void) {
   pmm.regions = NULL;
   pmm.region_count = 0;
   pmm.region_capacity = 0;
+  pmm.free_count = 0;
 
   size_t region_capacity;
 
@@ -175,6 +176,9 @@ enum pmm_result pmm_init(void) {
           0) {
         return PMM_ERROR_CANT_EMIT_REGION;  // Probably the wrong error?
       }
+    }
+    for (size_t frame = 0; frame < region->frame_count; ++frame) {
+      pmm.free_count += frame_state(region->bitmap, frame) == PMM_FRAME_FREE;
     }
   }
   return 0;
@@ -347,6 +351,7 @@ static enum pmm_result pmm_alloc_locked(size_t frames, uintptr_t* out_ptr) {
       set_frame_state(region->bitmap, frame, PMM_FRAME_ALLOCATED);
     }
 
+    pmm.free_count -= frames;
     region->cursor = first_frame + frames;
     if (region->cursor >= region->frame_count) {
       region->cursor = 0;
@@ -411,6 +416,7 @@ static enum pmm_result pmm_free_locked(uintptr_t base, size_t frames) {
     set_frame_state(region->bitmap, frame, PMM_FRAME_FREE);
   }
 
+  pmm.free_count += frames;
   if (first_frame < region->cursor) {
     region->cursor = first_frame;
   }
@@ -474,6 +480,7 @@ enum pmm_result pmm_alloc_in_range(size_t frames, uintptr_t start,
         for (size_t j = 0; j < frames; ++j) {
           set_frame_state(region->bitmap, frame + j, PMM_FRAME_ALLOCATED);
         }
+        pmm.free_count -= frames;
         *out_ptr = phys;
         spin_unlock_irqrestore(&pmm_lock, irq);
         return PMM_OK;
@@ -491,4 +498,11 @@ enum pmm_result pmm_free(uintptr_t base, size_t frames) {
   enum pmm_result result = pmm_free_locked(base, frames);
   spin_unlock_irqrestore(&pmm_lock, irq);
   return result;
+}
+
+size_t pmm_free_count(void) {
+  bool irq = spin_lock_irqsave(&pmm_lock);
+  size_t count = pmm.free_count;
+  spin_unlock_irqrestore(&pmm_lock, irq);
+  return count;
 }

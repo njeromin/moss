@@ -18,8 +18,8 @@ bool test_device_open(unsigned device, uint32_t expected_id, uint32_t command,
   if (sys_memory_range_slice(CAP_SLOT_PCI_CONFIG,
                              (size_t)device << DEVICE_SHIFT, FRAME_SIZE,
                              CAP_SLOT_ANY, &out->config_slot) != SYS_OK ||
-      sys_vspace_map(CAP_SLOT_VSPACE, out->config_slot, CONFIG_VADDR,
-                     PROT_READ | PROT_WRITE) != SYS_OK) {
+      sys_vspace_map(CAP_SLOT_VSPACE, out->config_slot, CONFIG_VADDR, 0,
+                     MAP_TO_END, PROT_READ | PROT_WRITE) != SYS_OK) {
     return false;
   }
   out->config = (volatile uint32_t*)CONFIG_VADDR;
@@ -33,7 +33,7 @@ bool test_device_open(unsigned device, uint32_t expected_id, uint32_t command,
                             &bar) != SYS_OK ||
       sys_memory_range_slice(CAP_SLOT_PCI_MEMORY, 0, FRAME_SIZE, CAP_SLOT_ANY,
                              &out->regs_slot) != SYS_OK ||
-      sys_vspace_map(CAP_SLOT_VSPACE, out->regs_slot, REGS_VADDR,
+      sys_vspace_map(CAP_SLOT_VSPACE, out->regs_slot, REGS_VADDR, 0, MAP_TO_END,
                      PROT_READ | PROT_WRITE) != SYS_OK) {
     return false;
   }

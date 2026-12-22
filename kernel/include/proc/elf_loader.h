@@ -21,5 +21,7 @@ enum elf_loader_status {
 // Bootstrap ELF loader for initial user programmes (such as initd).
 // Parses static PT_LOAD segments, allocates physical frames, maps them into
 // the process address space, zeroes BSS regions, and returns the entry point.
+// After a failure, segments which were already loaded stay until the process is
+// destroyed.
 int elf_load_bootstrap(struct process* proc, const void* elf_data,
                        size_t elf_size, struct elf_load_result* out_result);

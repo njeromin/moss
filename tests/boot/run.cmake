@@ -15,6 +15,7 @@ foreach(cpu_count IN ITEMS 1 2)
         TIMEOUT 8)
     foreach(expected
             "initd: self test passed"
+            "initd: memory test passed"
             "initd: IPC test passed"
             "initd: DMA lifetime test passed"
             "initd: DMA device test passed"

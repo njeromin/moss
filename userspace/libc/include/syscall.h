@@ -91,6 +91,25 @@ static inline long _syscall5(long num, long a0, long a1, long a2, long a3,
   return r0;
 }
 
+static inline long _syscall6(long num, long a0, long a1, long a2, long a3,
+                             long a4, long a5, long* out1) {
+  register long a7 __asm__("a7") = num;
+  register long r0 __asm__("a0") = a0;
+  register long r1 __asm__("a1") = a1;
+  register long r2 __asm__("a2") = a2;
+  register long r3 __asm__("a3") = a3;
+  register long r4 __asm__("a4") = a4;
+  register long r5 __asm__("a5") = a5;
+  __asm__ volatile("ecall"
+                   : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3), "+r"(r4), "+r"(r5)
+                   : "r"(a7)
+                   : "memory");
+  if (out1 != NULL) {
+    *out1 = r1;
+  }
+  return r0;
+}
+
 #endif
 
 // User-friendly wrappers
@@ -142,10 +161,6 @@ static inline int sys_frame_alloc(size_t count, uint32_t out_slot,
   return (int)res;
 }
 
-static inline int sys_frame_free(uint32_t frame_slot) {
-  return (int)_syscall1(SYSCALL_FRAME_FREE, (long)frame_slot);
-}
-
 // address_bits is the width of address which the device can use, up to 64.
 static inline int sys_dma_context_create(uint32_t bridge_slot,
                                          uint32_t requester_id,
@@ -162,28 +177,46 @@ static inline int sys_dma_context_create(uint32_t bridge_slot,
   return (int)res;
 }
 
-static inline int sys_dma_buffer_alloc(uint32_t context_slot, size_t size,
-                                       size_t alignment, uintptr_t user_vaddr,
-                                       uint32_t out_slot,
-                                       uint32_t* assigned_slot) {
+static inline int sys_frame_info(uint32_t frame_slot, size_t* size) {
   long r1 = 0;
-  long res = _syscall5(SYSCALL_DMA_BUFFER_ALLOC, (long)context_slot,
-                       (long)size, (long)alignment, (long)user_vaddr,
-                       (long)out_slot, &r1);
+  long res = _syscall2(SYSCALL_FRAME_INFO, (long)frame_slot, 0, &r1);
+  if (res == SYS_OK && size != NULL) {
+    *size = (size_t)r1;
+  }
+  return (int)res;
+}
+
+static inline int sys_frame_slice(uint32_t frame_slot, size_t offset,
+                                  size_t size, uint32_t out_slot,
+                                  uint32_t* assigned_slot) {
+  long r1 = 0;
+  long res = _syscall4(SYSCALL_FRAME_SLICE, (long)frame_slot, (long)offset,
+                       (long)size, (long)out_slot, &r1);
   if (res == SYS_OK && assigned_slot != NULL) {
     *assigned_slot = (uint32_t)r1;
   }
   return (int)res;
 }
 
-static inline int sys_dma_buffer_free(uint32_t buffer_slot) {
-  return (int)_syscall1(SYSCALL_DMA_BUFFER_FREE, (long)buffer_slot);
+// access is a combination of PROT_READ and PROT_WRITE.
+static inline int sys_dma_map(uint32_t context_slot, uint32_t frame_slot,
+                              size_t offset, size_t size, uint32_t access,
+                              uint32_t out_slot,
+                              uint32_t* assigned_slot) {
+  long r1 = 0;
+  long res = _syscall6(SYSCALL_DMA_MAP, (long)context_slot, (long)frame_slot,
+                       (long)offset, (long)size, (long)access, (long)out_slot,
+                       &r1);
+  if (res == SYS_OK && assigned_slot != NULL) {
+    *assigned_slot = (uint32_t)r1;
+  }
+  return (int)res;
 }
 
-static inline int sys_dma_buffer_info(uint32_t buffer_slot,
-                                      uint64_t* device_addr) {
+static inline int sys_dma_mapping_info(uint32_t mapping_slot,
+                                       uint64_t* device_addr) {
   long r1 = 0;
-  long res = _syscall2(SYSCALL_DMA_BUFFER_INFO, (long)buffer_slot, 0, &r1);
+  long res = _syscall2(SYSCALL_DMA_MAPPING_INFO, (long)mapping_slot, 0, &r1);
   if (res == SYS_OK && device_addr != NULL) {
     *device_addr = (uint64_t)r1;
   }
@@ -205,9 +238,11 @@ static inline int sys_vspace_destroy(uint32_t vspace_slot) {
 }
 
 static inline int sys_vspace_map(uint32_t vspace_slot, uint32_t frame_slot,
-                                 uintptr_t vaddr, uint32_t perms) {
-  return (int)_syscall4(SYSCALL_VSPACE_MAP, (long)vspace_slot,
-                        (long)frame_slot, (long)vaddr, (long)perms, NULL);
+                                 uintptr_t vaddr, size_t offset, size_t size,
+                                 uint32_t access) {
+  return (int)_syscall6(SYSCALL_VSPACE_MAP, (long)vspace_slot, (long)frame_slot,
+                        (long)vaddr, (long)offset, (long)size, (long)access,
+                        NULL);
 }
 
 static inline int sys_vspace_unmap(uint32_t vspace_slot, uintptr_t vaddr,

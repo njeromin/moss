@@ -10,6 +10,7 @@ struct dma_ctx;
 struct dma_buffer;
 struct dma_mapping;
 struct dma_device_config;
+struct frame_view;
 
 // The caller owns and pins this kernel-mapped RAM until dma_unmap().
 // A direct DMA context requires physically contiguous memory; an IOMMU context
@@ -76,6 +77,12 @@ size_t dma_buffer_allocation_size(const struct dma_buffer* buffer);
 // DMA_ERROR_INTERNAL, the device may still reach the memory: do not reuse it.
 enum dma_result dma_map(struct dma_ctx* ctx, const struct dma_memory* memory,
                         enum dma_direction direction, struct dma_mapping** out);
+// As dma_map, for part of a frame object. It is one range to the device even if
+// its pages are scattered, which a direct DMA context does not support.
+enum dma_result dma_map_frame(struct dma_ctx* ctx,
+                              const struct frame_view* view,
+                              enum dma_direction direction,
+                              struct dma_mapping** out);
 enum dma_result dma_unmap(struct dma_mapping* mapping);
 dma_addr_t dma_mapping_device_addr(const struct dma_mapping* mapping);
 size_t dma_mapping_size(const struct dma_mapping* mapping);

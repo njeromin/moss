@@ -2,7 +2,7 @@
  cc -std=c11 -Wall -Wextra -Werror -Ikernel/include -Icommon/include \
  -Itests/dma/include tests/dma/direct_test.c kernel/dma/dma.c \
  kernel/dma/iova.c kernel/iommu/iommu.c \
- kernel/memory/pmm.c kernel/memory/kmem_cache.c \
+ kernel/memory/frame.c kernel/memory/pmm.c kernel/memory/kmem_cache.c \
  common/memory.c -o /tmp/dma_direct_test && /tmp/dma_direct_test
  */
 #include <assert.h>

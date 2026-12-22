@@ -56,7 +56,7 @@ static void activate_task(struct sched_worker* sched, struct task* task,
   sched->current_task = task;
 
   // Switch address space.
-  vmm_switch_space(&task->process->memory_space);
+  vmm_switch_space(&task->process->memory_space.vmm);
 
   program_timer(task);
 }

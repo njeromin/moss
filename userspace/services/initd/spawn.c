@@ -27,7 +27,7 @@ static int load_segment(const uint8_t* elf, size_t elf_size,
     return err;
   }
   // New frames are zeroed, which covers .bss.
-  err = sys_vspace_map(CAP_SLOT_VSPACE, frame, SCRATCH_VADDR,
+  err = sys_vspace_map(CAP_SLOT_VSPACE, frame, SCRATCH_VADDR, 0, MAP_TO_END,
                        PROT_READ | PROT_WRITE);
   if (err == SYS_OK) {
     memcpy((uint8_t*)SCRATCH_VADDR + offset, elf + segment->p_offset,
@@ -38,15 +38,11 @@ static int load_segment(const uint8_t* elf, size_t elf_size,
     uint32_t permissions = ((segment->p_flags & PF_R) ? PROT_READ : 0) |
                            ((segment->p_flags & PF_W) ? PROT_WRITE : 0) |
                            ((segment->p_flags & PF_X) ? PROT_EXEC : 0);
-    err = sys_vspace_map(vspace, frame, start, permissions);
+    err = sys_vspace_map(vspace, frame, start, 0, MAP_TO_END, permissions);
   }
-  if (err != SYS_OK) {
-    sys_frame_free(frame);
-    return err;
-  }
-  // The memory now belongs to the program; deleting a frame's capability does
-  // not free the frame.
-  return sys_cap_delete(frame);
+  // On success, being mapped into the program keeps the memory allocated.
+  sys_cap_delete(frame);
+  return err;
 }
 
 static int load_segments(const uint8_t* elf, size_t elf_size,

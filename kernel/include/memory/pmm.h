@@ -35,6 +35,7 @@ struct pmm_ctx {
   struct pmm_region* regions;
   size_t region_count;
   size_t region_capacity;
+  size_t free_count;
 };
 
 // Boot-only initialization, completed before other harts allocate memory.
@@ -49,3 +50,5 @@ enum pmm_result pmm_alloc_in_range(size_t frames, uintptr_t start,
                                    uintptr_t end, size_t alignment,
                                    uintptr_t* out_ptr);
 enum pmm_result pmm_free(uintptr_t base, size_t frames);
+// The number of free frames, which other CPUs may change at any time.
+size_t pmm_free_count(void);

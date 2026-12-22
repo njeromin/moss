@@ -46,8 +46,8 @@ static int map_config(size_t* size) {
   if (err != SYS_OK) {
     return err;
   }
-  return sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_PCI_CONFIG, CONFIG_VADDR,
-                        PROT_READ | PROT_WRITE);
+  return sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_PCI_CONFIG, CONFIG_VADDR, 0,
+                        MAP_TO_END, PROT_READ | PROT_WRITE);
 }
 
 static int find_window(struct bar_window* window) {

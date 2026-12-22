@@ -18,7 +18,7 @@ enum cap_type {
   CAP_TYPE_FRAME,
   CAP_TYPE_CNODE,
   CAP_TYPE_DMA_CONTEXT,
-  CAP_TYPE_DMA_BUFFER,
+  CAP_TYPE_DMA_MAPPING,
   CAP_TYPE_MEMORY_RANGE,
   CAP_TYPE_PCI_HOST_BRIDGE,
   CAP_TYPE_NOTIFICATION,
@@ -68,8 +68,9 @@ int cap_table_take(struct capability_table* table, cap_ptr_t slot,
                    enum cap_type expected_type, uint8_t required_rights,
                    struct capability* out_cap);
 
-// Drop a capability's reference to its object. Channel endpoints,
-// notifications, DMA contexts and interrupts are counted; this does nothing for other types.
+// Drop a capability's reference to its object. Does nothing for processes, tasks
+// and capability tables, which are not counted, or for ranges, which have no
+// object.
 void cap_release(const struct capability* cap);
 
 // Insert a capability into a slot (or find first free slot if slot == CAP_SLOT_ANY).
@@ -81,7 +82,7 @@ int cap_table_delete(struct capability_table* table, cap_ptr_t slot);
 
 // Copy capability from src to dest table. A nonzero badge replaces the original
 // for channels only; other types use the badge for kernel data, such as the
-// size of a frame, so changing it is rejected.
+// size of a memory range, so changing it is rejected.
 int cap_table_copy(struct capability_table* src_table, cap_ptr_t src_slot,
                    struct capability_table* dest_table, cap_ptr_t dest_slot,
                    uint8_t rights_mask, uint64_t badge,

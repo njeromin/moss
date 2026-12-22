@@ -1,25 +1,18 @@
 #include <proc/elf_loader.h>
 
+#include <stdbool.h>
 #include <arch/memory/layout.h>
 #include <arch/memory/paging.h>
 #include <asm/paging_info.h>
 #include <common/elf.h>
 #include <common/memory.h>
 #include <core/console.h>
-#include <memory/pmm.h>
-#include <memory/vmm.h>
+#include <memory/frame.h>
+#include <memory/user_space.h>
 #include <proc/process.h>
 #include <proc/task.h>
 
 #define _CONSOLE_LOG_SUBJECT "elf_loader"
-
-#define MAX_BOOTSTRAP_SEGMENTS 16
-
-struct loaded_segment {
-  virt_addr_t virt_start;
-  phys_addr_t phys_start;
-  size_t frame_count;
-};
 
 int elf_load_bootstrap(struct process* proc, const void* elf_data,
                        size_t elf_size, struct elf_load_result* out_result) {
@@ -77,10 +70,7 @@ int elf_load_bootstrap(struct process* proc, const void* elf_data,
     return ELF_LOAD_ERR_CORRUPT;
   }
 
-  struct loaded_segment segments[MAX_BOOTSTRAP_SEGMENTS];
-  size_t loaded_count = 0;
-  int status = ELF_LOAD_OK;
-
+  bool loaded = false;
   for (elf64_half_t i = 0; i < ehdr->e_phnum; i++) {
     const struct elf64_phdr* phdr =
         (const struct elf64_phdr*)((const uint8_t*)elf_data + ehdr->e_phoff +
@@ -96,16 +86,14 @@ int elf_load_bootstrap(struct process* proc, const void* elf_data,
 
     if (phdr->p_memsz < phdr->p_filesz) {
       console_log(_CONSOLE_LOG_SUBJECT, "Segment memsz < filesz.\n");
-      status = ELF_LOAD_ERR_CORRUPT;
-      goto fail;
+      return ELF_LOAD_ERR_CORRUPT;
     }
 
     if (phdr->p_offset > elf_size ||
         phdr->p_filesz > elf_size - phdr->p_offset) {
       console_log(_CONSOLE_LOG_SUBJECT,
                   "Segment file range exceeds file bounds.\n");
-      status = ELF_LOAD_ERR_CORRUPT;
-      goto fail;
+      return ELF_LOAD_ERR_CORRUPT;
     }
 
     if (phdr->p_vaddr < PAGE_SIZE || phdr->p_vaddr >= USER_STACK_TOP ||
@@ -113,39 +101,12 @@ int elf_load_bootstrap(struct process* proc, const void* elf_data,
       console_log(_CONSOLE_LOG_SUBJECT,
                   "Segment virtual address out of bounds: 0x%zx.\n",
                   (size_t)phdr->p_vaddr);
-      status = ELF_LOAD_ERR_CORRUPT;
-      goto fail;
-    }
-
-    if (loaded_count >= MAX_BOOTSTRAP_SEGMENTS) {
-      console_log(_CONSOLE_LOG_SUBJECT,
-                  "Exceeded maximum bootstrap segments (%d).\n",
-                  MAX_BOOTSTRAP_SEGMENTS);
-      status = ELF_LOAD_ERR_UNSUPPORTED;
-      goto fail;
+      return ELF_LOAD_ERR_CORRUPT;
     }
 
     virt_addr_t seg_start = align_down(phdr->p_vaddr, PAGE_SIZE);
     virt_addr_t seg_end = align_up(phdr->p_vaddr + phdr->p_memsz, PAGE_SIZE);
     size_t seg_size = seg_end - seg_start;
-    size_t frame_count = seg_size / PAGE_SIZE;
-
-    uintptr_t phys_addr = 0;
-    if (pmm_alloc(frame_count, &phys_addr) != PMM_OK) {
-      console_log(_CONSOLE_LOG_SUBJECT,
-                  "Failed to allocate physical memory for segment.\n");
-      status = ELF_LOAD_ERR_NOMEM;
-      goto fail;
-    }
-
-    void* kernel_virt = (void*)arch_phys_to_virt(phys_addr);
-    memory_set(kernel_virt, 0, seg_size);
-
-    if (phdr->p_filesz > 0) {
-      size_t offset_in_page = phdr->p_vaddr - seg_start;
-      memory_copy((uint8_t*)kernel_virt + offset_in_page,
-                  (const uint8_t*)elf_data + phdr->p_offset, phdr->p_filesz);
-    }
 
     uint8_t page_flags = PAGE_USER;
     if (phdr->p_flags & PF_R) {
@@ -159,41 +120,42 @@ int elf_load_bootstrap(struct process* proc, const void* elf_data,
     }
 
     if (!(page_flags & (PAGE_READ | PAGE_EXEC))) {
-      pmm_free(phys_addr, frame_count);
       console_log(_CONSOLE_LOG_SUBJECT, "Unsupported segment flags: 0x%x.\n",
                   (unsigned)phdr->p_flags);
-      status = ELF_LOAD_ERR_UNSUPPORTED;
-      goto fail;
+      return ELF_LOAD_ERR_UNSUPPORTED;
     }
 
-    if (vmm_map(&proc->memory_space, seg_start, phys_addr, seg_size,
-                page_flags) != VMM_OK) {
-      pmm_free(phys_addr, frame_count);
+    struct frame_object* frame = frame_create(seg_size / PAGE_SIZE);
+    if (frame == NULL) {
+      console_log(_CONSOLE_LOG_SUBJECT,
+                  "Failed to allocate physical memory for segment.\n");
+      return ELF_LOAD_ERR_NOMEM;
+    }
+
+    if (phdr->p_filesz > 0) {
+      size_t offset_in_page = phdr->p_vaddr - seg_start;
+      frame_write(frame, offset_in_page,
+                  (const uint8_t*)elf_data + phdr->p_offset, phdr->p_filesz);
+    }
+
+    // The mapping keeps the memory from here on.
+    const struct frame_view view = {.frame = frame, .size = seg_size};
+    int map_result =
+        user_space_map_frame(&proc->memory_space, seg_start, view, page_flags);
+    frame_release(frame);
+    if (map_result != 0) {
       console_log(_CONSOLE_LOG_SUBJECT, "Failed to map segment at 0x%zx.\n",
                   (size_t)seg_start);
-      status = ELF_LOAD_ERR_MAP_FAILED;
-      goto fail;
+      return ELF_LOAD_ERR_MAP_FAILED;
     }
-
-    segments[loaded_count].virt_start = seg_start;
-    segments[loaded_count].phys_start = phys_addr;
-    segments[loaded_count].frame_count = frame_count;
-    loaded_count++;
+    loaded = true;
   }
 
-  if (loaded_count == 0) {
+  if (!loaded) {
     console_log(_CONSOLE_LOG_SUBJECT, "No loadable segments found.\n");
     return ELF_LOAD_ERR_CORRUPT;
   }
 
   out_result->entry_point = ehdr->e_entry;
   return ELF_LOAD_OK;
-
-fail:
-  for (size_t j = 0; j < loaded_count; j++) {
-    vmm_unmap(&proc->memory_space, segments[j].virt_start,
-              segments[j].frame_count * PAGE_SIZE);
-    pmm_free(segments[j].phys_start, segments[j].frame_count);
-  }
-  return status;
 }

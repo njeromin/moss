@@ -111,9 +111,7 @@ void channel_endpoint_release(struct channel_endpoint* ep) {
     messages = msg->next;
     for (size_t i = 0; i < msg->num_caps; ++i) {
       struct capability* cap = &msg->caps[i];
-      if (cap->type == CAP_TYPE_FRAME) {
-        pmm_free((phys_addr_t)cap->object, (size_t)cap->badge);
-      } else if (cap->type == CAP_TYPE_CHANNEL) {
+      if (cap->type == CAP_TYPE_CHANNEL) {
         struct channel_message* more = drop_reference(cap->object);
         while (more != NULL) {
           struct channel_message* next = more->next;

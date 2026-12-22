@@ -13,13 +13,23 @@
 // Memory & Address Space Syscalls
 #define SYSCALL_VSPACE_CREATE 0x10
 #define SYSCALL_VSPACE_DESTROY 0x11
+// Map part of a frame or memory range, given as an offset and size in whole
+// pages.
 #define SYSCALL_VSPACE_MAP 0x12
+// A size which reaches from the offset to the end.
+#define MAP_TO_END SIZE_MAX
+// Must cover whole mappings, not parts of one.
 #define SYSCALL_VSPACE_UNMAP 0x13
+// Allocate zeroed memory. It is freed once no capability refers to it and it is
+// not mapped in any process or for any device.
 #define SYSCALL_FRAME_ALLOC 0x14
 // Unit of frame allocation and of mapping addresses and sizes.
 #define FRAME_SIZE 4096
-#define SYSCALL_FRAME_FREE 0x15
-// Query a memory range capability, which SYSCALL_VSPACE_MAP maps like a frame.
+#define SYSCALL_FRAME_INFO 0x15
+// Create a capability for part of a frame, given in whole pages. All of the frame
+// stays allocated for as long as any part of it is in use.
+#define SYSCALL_FRAME_SLICE 0x18
+// Query a memory range capability.
 #define SYSCALL_MEMORY_RANGE_INFO 0x16
 // Create a capability for a page-aligned part of a memory range.
 #define SYSCALL_MEMORY_RANGE_SLICE 0x17
@@ -68,9 +78,12 @@
 #define SYSCALL_CAP_DELETE 0x42
 
 // DMA Syscalls
-#define SYSCALL_DMA_BUFFER_ALLOC 0x50
-#define SYSCALL_DMA_BUFFER_FREE 0x51
-#define SYSCALL_DMA_BUFFER_INFO 0x52
+// Let a device read (PROT_READ) or write (PROT_WRITE) part of a frame, for which
+// the frame capability needs the same rights. Creates a mapping capability, and the
+// device loses access once every capability to the mapping is gone.
+#define SYSCALL_DMA_MAP 0x50
+// Get the address at which the device sees a mapping.
+#define SYSCALL_DMA_MAPPING_INFO 0x51
 // Create the DMA context of a PCI function, identified by its requester ID. Fails
 // with SYS_ERR_UNSUPPORTED unless an IOMMU confines the device to memory mapped
 // for it, and with SYS_ERR_BUSY if the function already has a context.

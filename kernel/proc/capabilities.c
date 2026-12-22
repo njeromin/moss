@@ -3,9 +3,11 @@
 #include <common/memory.h>
 #include <common/syscall.h>
 #include <dma/dma.h>
+#include <dma/frame.h>
 #include <ipc/channel.h>
 #include <ipc/notification.h>
 #include <irq/irq.h>
+#include <memory/frame.h>
 
 void cap_table_init(struct capability_table* table) {
   if (table == NULL) {
@@ -27,6 +29,10 @@ static void cap_retain(const struct capability* cap) {
     dma_ctx_retain(cap->object);
   } else if (cap->type == CAP_TYPE_IRQ) {
     irq_retain(cap->object);
+  } else if (cap->type == CAP_TYPE_FRAME) {
+    frame_retain(cap->object);
+  } else if (cap->type == CAP_TYPE_DMA_MAPPING) {
+    dma_frame_retain(cap->object);
   }
 }
 
@@ -96,6 +102,10 @@ void cap_release(const struct capability* cap) {
     dma_ctx_release(cap->object);
   } else if (cap->type == CAP_TYPE_IRQ) {
     irq_release(cap->object);
+  } else if (cap->type == CAP_TYPE_FRAME) {
+    frame_release(cap->object);
+  } else if (cap->type == CAP_TYPE_DMA_MAPPING) {
+    dma_frame_release(cap->object);
   }
 }
 

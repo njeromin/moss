@@ -1,14 +1,21 @@
 /* Run from the repository root:
  cc -std=c11 -Wall -Wextra -Werror -Ikernel/include -Icommon/include \
  -Itests/dma/include tests/dma/iommu_test.c kernel/dma/dma.c \
- kernel/dma/iova.c kernel/iommu/iommu.c \
- kernel/memory/pmm.c kernel/memory/kmem_cache.c \
+ kernel/dma/iova.c kernel/dma/frame.c kernel/iommu/iommu.c \
+ kernel/memory/frame.c kernel/memory/pmm.c kernel/memory/kmem_cache.c \
  common/memory.c -o /tmp/dma_iommu_test && /tmp/dma_iommu_test
  */
 #include <assert.h>
+#include <string.h>
 #include <dma/config.h>
 #include <dma/dma.h>
+#include <dma/frame.h>
 #include "host_stubs.h"
+
+void console_log(const char* subject, const char* format, ...) {
+  (void)subject;
+  (void)format;
+}
 
 #define FAKE_PAGES 32
 #define DEVICE_ID 7
@@ -126,6 +133,99 @@ static size_t free_frames(void) {
     assert(pmm_free(frames[i], 1) == PMM_OK);
   }
   return count;
+}
+
+static bool is_free(uintptr_t phys) {
+  uintptr_t out;
+  if (pmm_alloc_in_range(1, phys, phys + 4096, 4096, &out) != PMM_OK) {
+    return false;
+  }
+  assert(pmm_free(out, 1) == PMM_OK);
+  return true;
+}
+
+static struct frame_view whole(struct frame_object* frame) {
+  return (struct frame_view){.frame = frame, .size = frame_size(frame)};
+}
+
+static uintptr_t page_phys(const struct frame_object* frame, size_t page) {
+  struct frame_cursor cursor = frame_range(frame, page * 4096, 4096);
+  uintptr_t phys;
+  assert(frame_next(&cursor, &phys) == 4096);
+  return phys;
+}
+
+// The device sees one range even if the pages are scattered.
+static void test_scattered(struct dma_device_config* config) {
+  static uintptr_t filler[64];
+  size_t count = 0;
+  while (count < 64 && pmm_alloc(1, &filler[count]) == PMM_OK) {
+    ++count;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    if (filler[i] / 4096 % 2 == 0) {
+      assert(pmm_free(filler[i], 1) == PMM_OK);
+    }
+  }
+  struct dma_ctx* ctx;
+  struct dma_frame* mapping;
+  assert(dma_ctx_create(config, &ctx) == DMA_OK);
+  struct frame_object* frame = frame_create(5);
+  assert(page_phys(frame, 1) != page_phys(frame, 0) + 4096);
+  const struct frame_view middle = {
+      .frame = frame, .offset = 4096, .size = 3 * 4096};
+  assert(dma_frame_map(ctx, middle, DMA_FROM_DEVICE, &mapping) == DMA_OK);
+  size_t first = dma_frame_device_addr(mapping) / 4096;
+  assert(mapped_pages() == 3);
+  for (size_t i = 0; i < 3; ++i) {
+    assert(fake.phys[first + i] == page_phys(frame, i + 1) &&
+           fake.permissions[first + i] == IOMMU_WRITE);
+  }
+  dma_frame_release(mapping);
+  assert(mapped_pages() == 0);
+
+  // Failing between two parts undoes the first.
+  fake.map_budget = 2;
+  assert(dma_frame_map(ctx, middle, DMA_TO_DEVICE, &mapping) ==
+         DMA_ERROR_NO_MEMORY);
+  assert(mapped_pages() == 0 && frame->references == 1);
+  // If that is not possible, the memory is leaked.
+  fake.map_budget = 2;
+  fake.fail_unmap = true;
+  assert(dma_frame_map(ctx, middle, DMA_TO_DEVICE, &mapping) ==
+         DMA_ERROR_INTERNAL);
+  fake.map_budget = -1;
+  fake.fail_unmap = false;
+  assert(mapped_pages() == 2 && frame->references == 2);
+  memset(fake.permissions, 0, sizeof(fake.permissions));
+  fake.domain_live = false;
+  fake.attached = false;
+
+  // A direct context has nothing to make scattered pages look like one range.
+  const struct dma_range range = {
+      .phys_start = 0, .device_start = 0, .size = UINTPTR_MAX};
+  const struct dma_device_config direct = {
+      .address_mask = UINT64_MAX,
+      .coherent = true,
+      .ranges = &range,
+      .range_count = 1,
+  };
+  assert(dma_ctx_create(&direct, &ctx) == DMA_OK);
+  assert(dma_frame_map(ctx, middle, DMA_TO_DEVICE, &mapping) ==
+         DMA_ERROR_NOT_ADDRESSABLE);
+  const struct frame_view last = {
+      .frame = frame, .offset = 4 * 4096, .size = 4096};
+  assert(dma_frame_map(ctx, last, DMA_TO_DEVICE, &mapping) == DMA_OK);
+  assert(dma_frame_device_addr(mapping) == page_phys(frame, 4));
+  dma_frame_release(mapping);
+  dma_ctx_release(ctx);
+  frame_release(frame);
+  frame_release(frame);
+  for (size_t i = 0; i < count; ++i) {
+    if (filler[i] / 4096 % 2 != 0) {
+      assert(pmm_free(filler[i], 1) == PMM_OK);
+    }
+  }
 }
 
 int main(void) {
@@ -256,6 +356,46 @@ int main(void) {
   assert(dma_ctx_create(&config, &ctx) == DMA_OK);
   dma_ctx_release(ctx);
   assert(!fake.domain_live && !fake.attached);
+
+  // A device keeps the memory and the context it was given alive.
+  assert(init_frames() == 0 && init_dma_frames() == 0);
+  assert(dma_ctx_create(&config, &ctx) == DMA_OK);
+  struct frame_object* frame = frame_create(2);
+  struct dma_frame* shared;
+  phys = page_phys(frame, 0);
+  assert(dma_frame_map(ctx, whole(frame), DMA_TO_DEVICE, &shared) == DMA_OK);
+  assert(fake.phys[1] == phys && fake.permissions[1] == IOMMU_READ);
+  assert(dma_frame_device_addr(shared) == 0x1000 && mapped_pages() == 2);
+  dma_ctx_release(ctx);
+  frame_release(frame);
+  dma_frame_retain(shared);
+  dma_frame_release(shared);
+  assert(!is_free(phys) && mapped_pages() == 2 && fake.attached);
+  dma_frame_release(shared);
+  assert(is_free(phys) && mapped_pages() == 0 && !fake.attached);
+
+  // It is not reused if the device may still be able to reach it.
+  assert(dma_ctx_create(&config, &ctx) == DMA_OK);
+  frame = frame_create(2);
+  fake.map_budget = 1;
+  assert(dma_frame_map(ctx, whole(frame), DMA_BIDIRECTIONAL, &shared) ==
+         DMA_ERROR_NO_MEMORY);
+  fake.map_budget = -1;
+  assert(frame->references == 1 && mapped_pages() == 0);
+  assert(dma_frame_map(ctx, whole(frame), DMA_BIDIRECTIONAL, &shared) ==
+         DMA_OK);
+  phys = page_phys(frame, 0);
+  frame_release(frame);
+  fake.fail_unmap = true;
+  dma_frame_release(shared);
+  fake.fail_unmap = false;
+  assert(!is_free(phys) && frame->references == 1);
+  // Tidy up the leak, so that the context can go.
+  memset(fake.permissions, 0, sizeof(fake.permissions));
+  fake.domain_live = false;
+  fake.attached = false;
+
+  test_scattered(&config);
 
   // The device's address mask limits allocation below the IOMMU's own limit.
   config.address_mask = 0x3fff;

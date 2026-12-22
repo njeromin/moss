@@ -12,7 +12,8 @@
 
 // Free addresses in initd.
 #define BUFFER_VADDR 0x11000000ULL
-#define SECOND_BUFFER_VADDR 0x11010000ULL
+#define REUSE_VADDR 0x11010000ULL
+#define REUSE_FRAMES 16
 
 // Registers of iommu-testdev.
 #define DEV_IDENTITY 0x00051b36
@@ -62,10 +63,11 @@ static int test_arguments(void) {
   return 0;
 }
 
-// Copies and buffers each keep a context alive.
+// Copies and mappings each keep a context alive.
 static int test_references(void) {
   uint32_t context;
   uint32_t copy;
+  uint32_t frame;
   uint32_t first;
   uint32_t second;
   if (create_context(&context) != SYS_OK || !context_exists() ||
@@ -79,20 +81,57 @@ static int test_references(void) {
     return 3;
   }
   sys_cap_delete(context);
-  if (!context_exists() ||
-      sys_dma_buffer_alloc(copy, 1, 1, BUFFER_VADDR, CAP_SLOT_ANY, &first) !=
-          SYS_OK ||
-      sys_dma_buffer_alloc(copy, FRAME_SIZE, FRAME_SIZE, SECOND_BUFFER_VADDR,
-                           CAP_SLOT_ANY, &second) != SYS_OK) {
+  if (!context_exists() || sys_frame_alloc(1, CAP_SLOT_ANY, &frame) != SYS_OK ||
+      sys_dma_map(copy, frame, 0, MAP_TO_END, PROT_READ, CAP_SLOT_ANY,
+                  &first) != SYS_OK ||
+      sys_dma_map(copy, frame, 0, MAP_TO_END, PROT_READ | PROT_WRITE,
+                  CAP_SLOT_ANY, &second) != SYS_OK ||
+      sys_dma_map(copy, frame, 0, MAP_TO_END, PROT_READ, CAP_SLOT_CNODE,
+                  NULL) != SYS_ERR_ALREADY_MAPPED) {
     return 4;
   }
   sys_cap_delete(copy);
-  if (!context_exists() || sys_dma_buffer_free(first) != SYS_OK ||
-      sys_dma_buffer_free(first) != SYS_ERR_INVALID_CAP || !context_exists() ||
-      sys_cap_delete(second) != SYS_OK || context_exists()) {
+  sys_cap_delete(frame);
+  if (!context_exists() || sys_cap_delete(first) != SYS_OK ||
+      sys_dma_mapping_info(first, NULL) != SYS_ERR_INVALID_CAP ||
+      !context_exists() || sys_cap_delete(second) != SYS_OK ||
+      context_exists()) {
     return 5;
   }
   return 0;
+}
+
+// A device gets no more access than the frame's holder has.
+static int test_rights(void) {
+  uint32_t context;
+  uint32_t frame;
+  uint32_t read_only;
+  uint32_t mapping;
+  if (create_context(&context) != SYS_OK ||
+      sys_frame_alloc(1, CAP_SLOT_ANY, &frame) != SYS_OK ||
+      sys_cap_copy(frame, CAP_SLOT_CNODE, CAP_SLOT_ANY, 1, 0, &read_only) !=
+          SYS_OK ||
+      sys_dma_map(context, read_only, 0, MAP_TO_END, PROT_WRITE, CAP_SLOT_ANY,
+                  &mapping) != SYS_ERR_RIGHTS ||
+      sys_dma_map(context, read_only, 0, MAP_TO_END, PROT_READ | PROT_WRITE,
+                  CAP_SLOT_ANY, &mapping) != SYS_ERR_RIGHTS ||
+      sys_vspace_map(CAP_SLOT_VSPACE, read_only, BUFFER_VADDR, 0, MAP_TO_END,
+                     PROT_READ | PROT_WRITE) != SYS_ERR_RIGHTS ||
+      sys_dma_map(context, frame, 0, MAP_TO_END, PROT_NONE, CAP_SLOT_ANY,
+                  &mapping) != SYS_ERR_INVALID_ARG ||
+      sys_dma_map(context, frame, 0, MAP_TO_END, PROT_READ | PROT_EXEC,
+                  CAP_SLOT_ANY, &mapping) != SYS_ERR_INVALID_ARG ||
+      sys_dma_map(context, CAP_SLOT_INITRAMFS, 0, MAP_TO_END, PROT_READ,
+                  CAP_SLOT_ANY, &mapping) != SYS_ERR_INVALID_CAP ||
+      sys_dma_map(context, read_only, 0, MAP_TO_END, PROT_READ, CAP_SLOT_ANY,
+                  &mapping) != SYS_OK) {
+    return 17;
+  }
+  sys_cap_delete(mapping);
+  sys_cap_delete(read_only);
+  sys_cap_delete(frame);
+  sys_cap_delete(context);
+  return context_exists() ? 17 : 0;
 }
 
 // Destroying a process releases what it held.
@@ -156,6 +195,7 @@ static int test_channel(void) {
 }
 
 static struct test_device device;
+static uint64_t reuse_addr;
 
 static volatile uint32_t* device_register(unsigned offset) {
   return &device.regs[offset / 4];
@@ -173,25 +213,87 @@ static uint32_t device_write(uint64_t device_addr) {
   return *device_register(DEV_RESULT);
 }
 
+// Whether new allocations contain what the device writes, which would mean that
+// it can reach memory which has been freed.
+static bool reused(void) {
+  uint32_t frames[REUSE_FRAMES];
+  bool found = false;
+  for (unsigned i = 0; i < REUSE_FRAMES; ++i) {
+    if (sys_frame_alloc(1, CAP_SLOT_ANY, &frames[i]) != SYS_OK ||
+        sys_vspace_map(CAP_SLOT_VSPACE, frames[i], REUSE_VADDR + i * FRAME_SIZE,
+                       0, MAP_TO_END, PROT_READ) != SYS_OK) {
+      return true;
+    }
+  }
+  device_write(reuse_addr);
+  for (unsigned i = 0; i < REUSE_FRAMES; ++i) {
+    found |= *(volatile uint32_t*)(REUSE_VADDR + i * FRAME_SIZE) != 0;
+    sys_cap_delete(frames[i]);
+  }
+  return sys_vspace_unmap(CAP_SLOT_VSPACE, REUSE_VADDR,
+                          REUSE_FRAMES * FRAME_SIZE) != SYS_OK ||
+         found;
+}
+
 static int test_device_accesses(void) {
   uint32_t context;
-  uint32_t buffer;
+  uint32_t frame;
+  uint32_t mapping;
+  uint32_t read_only;
   uint64_t device_addr;
+  uint64_t read_only_addr;
   if (create_context(&context) != SYS_OK ||
-      sys_dma_buffer_alloc(context, 2 * FRAME_SIZE, FRAME_SIZE, BUFFER_VADDR,
-                           CAP_SLOT_ANY, &buffer) != SYS_OK ||
-      sys_dma_buffer_info(buffer, &device_addr) != SYS_OK) {
+      sys_frame_alloc(2, CAP_SLOT_ANY, &frame) != SYS_OK ||
+      sys_vspace_map(CAP_SLOT_VSPACE, frame, BUFFER_VADDR, 0, MAP_TO_END,
+                     PROT_READ | PROT_WRITE) != SYS_OK ||
+      sys_dma_map(context, frame, 0, MAP_TO_END, PROT_READ | PROT_WRITE,
+                  CAP_SLOT_ANY, &mapping) != SYS_OK ||
+      sys_dma_mapping_info(mapping, &device_addr) != SYS_OK ||
+      sys_dma_map(context, frame, 0, MAP_TO_END, PROT_READ, CAP_SLOT_ANY,
+                  &read_only) != SYS_OK ||
+      sys_dma_mapping_info(read_only, &read_only_addr) != SYS_OK) {
     return 14;
   }
   // The second page is reached, and the device cannot go beyond it.
   volatile uint32_t* word = (volatile uint32_t*)(BUFFER_VADDR + FRAME_SIZE);
+  if (device_write(read_only_addr + FRAME_SIZE) != RESULT_WRITE_FAILED ||
+      *word != 0) {
+    return 15;
+  }
   device_write(device_addr + FRAME_SIZE);
-  if (*word != WRITE_PATTERN ||
+  if (*word != WRITE_PATTERN || sys_cap_delete(read_only) != SYS_OK ||
       device_write(device_addr + 2 * FRAME_SIZE) != RESULT_WRITE_FAILED) {
     return 15;
   }
-  // The device loses access with the buffer, and then with the context.
-  if (sys_dma_buffer_free(buffer) != SYS_OK ||
+  // Mapping one page of a frame gives the device only that page.
+  uint32_t part;
+  uint64_t part_addr;
+  *word = 0;
+  if (sys_dma_map(context, frame, FRAME_SIZE, 2 * FRAME_SIZE, PROT_WRITE,
+                  CAP_SLOT_ANY, &part) != SYS_ERR_INVALID_ARG ||
+      sys_dma_map(context, frame, FRAME_SIZE, FRAME_SIZE, PROT_WRITE,
+                  CAP_SLOT_ANY, &part) != SYS_OK ||
+      sys_dma_mapping_info(part, &part_addr) != SYS_OK) {
+    return 19;
+  }
+  device_write(part_addr);
+  if (*word != WRITE_PATTERN ||
+      device_write(part_addr + FRAME_SIZE) != RESULT_WRITE_FAILED ||
+      sys_cap_delete(part) != SYS_OK ||
+      device_write(part_addr) != RESULT_WRITE_FAILED) {
+    return 19;
+  }
+  // The memory lasts for as long as the device can reach it, even once no
+  // process can.
+  reuse_addr = device_addr;
+  if (sys_cap_delete(frame) != SYS_OK ||
+      sys_vspace_unmap(CAP_SLOT_VSPACE, BUFFER_VADDR, 2 * FRAME_SIZE) !=
+          SYS_OK ||
+      reused() || device_write(device_addr) == RESULT_WRITE_FAILED) {
+    return 18;
+  }
+  // The device loses access with the mapping, and then with the context.
+  if (sys_cap_delete(mapping) != SYS_OK ||
       device_write(device_addr + FRAME_SIZE) != RESULT_WRITE_FAILED ||
       sys_cap_delete(context) != SYS_OK ||
       device_write(device_addr + FRAME_SIZE) != RESULT_WRITE_FAILED) {
@@ -233,8 +335,8 @@ int dma_test(void) {
   }
   sys_cap_delete(slot);
 
-  int (*const tests[])(void) = {test_arguments, test_references, test_process,
-                                test_channel};
+  int (*const tests[])(void) = {test_arguments, test_references, test_rights,
+                                test_process, test_channel};
   for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); ++i) {
     int failed_step = tests[i]();
     if (failed_step != 0) {

@@ -1,7 +1,6 @@
 #include <proc/process.h>
 
 #include <common/memory.h>
-#include <dma/dma.h>
 #include <memory/kmem_cache.h>
 #include <proc/capabilities.h>
 
@@ -22,7 +21,7 @@ struct process* process_create(void) {
   spinlock_init(&proc->lock);
   proc->ref_count = 0;
 
-  if (vmm_create_space(&proc->memory_space) != VMM_OK) {
+  if (user_space_create(&proc->memory_space) != VMM_OK) {
     kmem_cache_free(&proc_cache, proc);
     return NULL;
   }
@@ -39,17 +38,11 @@ void process_destroy(struct process* proc) {
     return;
   }
 
-  // This removes every CPU mapping, so that DMA buffers can be freed below even
-  // if the process had already unmapped them.
-  vmm_destroy_space(&proc->memory_space);
+  user_space_destroy(&proc->memory_space);
 
   for (size_t i = 0; i < proc->capabilities.capacity; i++) {
     struct capability* cap = &proc->capabilities.slots[i];
-    if (cap->type == CAP_TYPE_DMA_BUFFER) {
-      dma_free_coherent((struct dma_buffer*)cap->object);
-    } else {
-      cap_release(cap);
-    }
+    cap_release(cap);
     *cap = (struct capability){0};
   }
 

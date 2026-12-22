@@ -19,7 +19,7 @@ int self_test(void) {
 
   // Test 2: Map frame into self VSpace at 0x20000
   uintptr_t test_vaddr = 0x10000000ULL;
-  err = sys_vspace_map(CAP_SLOT_VSPACE, frame_slot, test_vaddr,
+  err = sys_vspace_map(CAP_SLOT_VSPACE, frame_slot, test_vaddr, 0, MAP_TO_END,
                        PROT_USER | PROT_READ | PROT_WRITE);
   if (err != SYS_OK) {
     return 2;
@@ -39,7 +39,7 @@ int self_test(void) {
   }
 
   // Test 5: Free physical frame
-  err = sys_frame_free(frame_slot);
+  err = sys_cap_delete(frame_slot);
   if (err != SYS_OK) {
     return 5;
   }
@@ -134,8 +134,8 @@ int self_test(void) {
 
   // Map the received transferred frame
   uintptr_t transferred_vaddr = 0x10010000ULL;
-  err = sys_vspace_map(CAP_SLOT_VSPACE, recv_caps[0], transferred_vaddr,
-                       PROT_USER | PROT_READ | PROT_WRITE);
+  err = sys_vspace_map(CAP_SLOT_VSPACE, recv_caps[0], transferred_vaddr, 0,
+                       MAP_TO_END, PROT_USER | PROT_READ | PROT_WRITE);
   if (err != SYS_OK) {
     return 19;
   }
@@ -147,7 +147,7 @@ int self_test(void) {
   }
 
   sys_vspace_unmap(CAP_SLOT_VSPACE, transferred_vaddr, 4096);
-  sys_frame_free(recv_caps[0]);
+  sys_cap_delete(recv_caps[0]);
 
   // Test 14: Peer closed signalling
   sys_cap_delete(ep_a);
@@ -168,14 +168,13 @@ int self_test(void) {
                    &forged_slot) != SYS_ERR_INVALID_ARG) {
     return 22;
   }
-  sys_frame_free(frame_slot);
+  sys_cap_delete(frame_slot);
 
-  // Test 16: Memory ranges cannot be freed, executed or written without rights
-  if (sys_frame_free(CAP_SLOT_INITRAMFS) == SYS_OK ||
-      sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_INITRAMFS, test_vaddr,
-                     PROT_READ | PROT_EXEC) != SYS_ERR_RIGHTS ||
-      sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_INITRAMFS, test_vaddr,
-                     PROT_READ | PROT_WRITE) != SYS_ERR_RIGHTS) {
+  // Test 16: Memory ranges cannot be executed or written without rights
+  if (sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_INITRAMFS, test_vaddr, 0,
+                     MAP_TO_END, PROT_READ | PROT_EXEC) != SYS_ERR_RIGHTS ||
+      sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_INITRAMFS, test_vaddr, 0,
+                     MAP_TO_END, PROT_READ | PROT_WRITE) != SYS_ERR_RIGHTS) {
     return 23;
   }
 
@@ -224,10 +223,10 @@ int self_test(void) {
     }
     // Mapping a slice reaches the same registers as mapping the whole range.
     const uintptr_t whole_vaddr = 0x40000000ULL;
-    if (sys_vspace_map(CAP_SLOT_VSPACE, outer, test_vaddr, PROT_READ) !=
-            SYS_OK ||
-        sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_PCI_CONFIG, whole_vaddr,
+    if (sys_vspace_map(CAP_SLOT_VSPACE, outer, test_vaddr, 0, MAP_TO_END,
                        PROT_READ) != SYS_OK ||
+        sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_PCI_CONFIG, whole_vaddr, 0,
+                       MAP_TO_END, PROT_READ) != SYS_OK ||
         *(const volatile uint32_t*)test_vaddr !=
             *(const volatile uint32_t*)(whole_vaddr + device_1) ||
         sys_vspace_unmap(CAP_SLOT_VSPACE, whole_vaddr, config_size) != SYS_OK ||
