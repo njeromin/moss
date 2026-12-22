@@ -13,8 +13,11 @@ execute_process(
     TIMEOUT 8)
 foreach(expected
         "initd: self test passed"
+        "initd: DMA lifetime test passed"
+        "initd: DMA device test passed"
         "pcid: 00:00[.]0 1b36:0008 class 060000"
         "pcid: 00:01[.]0 1b36:0005 class 00ff00"
+        "pcid: 00:01[.]0 bar 0 at 0x40000000, 4 KiB"
         "pcid: found 2 functions")
     if(NOT output MATCHES "${expected}")
         message(FATAL_ERROR "Missing \"${expected}\":\n${output}\n${errors}")

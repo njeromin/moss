@@ -120,6 +120,18 @@ static inline int sys_memory_range_info(uint32_t range_slot, uint32_t field,
   return (int)res;
 }
 
+static inline int sys_memory_range_slice(uint32_t range_slot, size_t offset,
+                                         size_t size, uint32_t out_slot,
+                                         uint32_t* assigned_slot) {
+  long r1 = 0;
+  long res = _syscall4(SYSCALL_MEMORY_RANGE_SLICE, (long)range_slot,
+                       (long)offset, (long)size, (long)out_slot, &r1);
+  if (res == SYS_OK && assigned_slot != NULL) {
+    *assigned_slot = (uint32_t)r1;
+  }
+  return (int)res;
+}
+
 static inline int sys_frame_alloc(size_t count, uint32_t out_slot,
                                   uint32_t* assigned_slot) {
   long r1 = 0;
@@ -132,6 +144,22 @@ static inline int sys_frame_alloc(size_t count, uint32_t out_slot,
 
 static inline int sys_frame_free(uint32_t frame_slot) {
   return (int)_syscall1(SYSCALL_FRAME_FREE, (long)frame_slot);
+}
+
+// address_bits is the width of address which the device can use, up to 64.
+static inline int sys_dma_context_create(uint32_t bridge_slot,
+                                         uint32_t requester_id,
+                                         uint32_t address_bits,
+                                         uint32_t out_slot,
+                                         uint32_t* assigned_slot) {
+  long r1 = 0;
+  long res =
+      _syscall4(SYSCALL_DMA_CONTEXT_CREATE, (long)bridge_slot,
+                (long)requester_id, (long)address_bits, (long)out_slot, &r1);
+  if (res == SYS_OK && assigned_slot != NULL) {
+    *assigned_slot = (uint32_t)r1;
+  }
+  return (int)res;
 }
 
 static inline int sys_dma_buffer_alloc(uint32_t context_slot, size_t size,

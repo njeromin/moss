@@ -14,6 +14,7 @@
 #include <memory/memory_range.h>
 #include <memory/pmm.h>
 #include <memory/vmm.h>
+#include <pci/host_bridge.h>
 #include <proc/capabilities.h>
 #include <proc/process.h>
 #include <proc/task.h>
@@ -47,6 +48,71 @@ static bool copy_from_user(const struct process* proc, void* out,
     done += chunk;
   }
   return true;
+}
+
+static int from_dma_result(enum dma_result result) {
+  switch (result) {
+    case DMA_OK:
+      return SYS_OK;
+    case DMA_ERROR_NO_MEMORY:
+      return SYS_ERR_NO_MEM;
+    case DMA_ERROR_BUSY:
+      return SYS_ERR_BUSY;
+    case DMA_ERROR_UNSUPPORTED:
+      return SYS_ERR_UNSUPPORTED;
+    default:
+      return SYS_ERR_INVALID_ARG;
+  }
+}
+
+// Free the buffer of a capability which was taken from slot. On failure the
+// capability is put back, so that the buffer is at least freed with the process.
+static int free_dma_buffer(struct process* proc, cap_ptr_t slot,
+                           const struct capability* cap) {
+  struct dma_buffer* buffer = cap->object;
+  int result = SYS_OK;
+  if (vmm_unmap(&proc->memory_space, (virt_addr_t)cap->badge,
+                dma_buffer_allocation_size(buffer)) != VMM_OK) {
+    result = SYS_ERR_INVALID_ARG;
+  } else if (dma_free_coherent(buffer) != DMA_OK) {
+    result = SYS_ERR_BUSY;
+  }
+  if (result != SYS_OK) {
+    cap_table_insert(&proc->capabilities, slot, cap, NULL);
+  }
+  return result;
+}
+
+static int dma_buffer_info(struct capability_table* table, cap_ptr_t slot,
+                           dma_addr_t* device_addr) {
+  if (slot >= table->capacity) {
+    return SYS_ERR_INVALID_CAP;
+  }
+  // Buffers are not reference counted. Holding the lock keeps another thread
+  // from taking the capability and freeing the buffer.
+  int result = SYS_OK;
+  bool irq = spin_lock_irqsave(&table->lock);
+  const struct capability* cap = &table->slots[slot];
+  if (cap->type != CAP_TYPE_DMA_BUFFER) {
+    result = SYS_ERR_INVALID_CAP;
+  } else if (!(cap->rights & CAP_RIGHT_READ)) {
+    result = SYS_ERR_RIGHTS;
+  } else {
+    *device_addr = dma_buffer_device_addr(cap->object);
+  }
+  spin_unlock_irqrestore(&table->lock, irq);
+  return result;
+}
+
+// Return capabilities which were taken for a message that was not sent.
+static void restore_caps(struct capability_table* table, const cap_ptr_t* slots,
+                         const struct capability* caps, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    // Another thread may have filled the slot.
+    if (cap_table_insert(table, slots[i], &caps[i], NULL) != SYS_OK) {
+      cap_release(&caps[i]);
+    }
+  }
 }
 
 void syscall_handler(size_t syscall_num,
@@ -111,13 +177,43 @@ void syscall_handler(size_t syscall_num,
           *ret0 = (trap_register_t)lookup_res;
           break;
         }
-        const struct memory_range* range = cap.object;
+        struct memory_range range = memory_range_from_cap(&cap);
         if (args[1] == MEMORY_RANGE_SIZE) {
-          *ret1 = (trap_register_t)range->size;
+          *ret1 = (trap_register_t)range.size;
         } else if (args[1] == MEMORY_RANGE_PAGE_OFFSET) {
-          *ret1 = (trap_register_t)(range->phys & PAGE_MASK);
+          *ret1 = (trap_register_t)(range.phys & PAGE_MASK);
+        } else if (args[1] == MEMORY_RANGE_DEVICE_ADDRESS &&
+                   memory_range_is_device(range)) {
+          *ret1 = (trap_register_t)range.phys;
         } else {
           *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+        }
+        break;
+      }
+
+    case SYSCALL_MEMORY_RANGE_SLICE:
+      {
+        struct capability cap;
+        int result =
+            cnode == NULL
+                ? SYS_ERR_INVALID_ARG
+                : cap_table_lookup(cnode, (cap_ptr_t)args[0],
+                                   CAP_TYPE_MEMORY_RANGE, CAP_RIGHT_READ, &cap);
+        struct memory_range slice;
+        if (result == SYS_OK &&
+            !memory_range_slice(memory_range_from_cap(&cap), (size_t)args[1],
+                                (size_t)args[2], &slice)) {
+          result = SYS_ERR_INVALID_ARG;
+        }
+        cap_ptr_t assigned_slot = 0;
+        if (result == SYS_OK) {
+          cap = memory_range_to_cap(slice, cap.rights);
+          result = cap_table_insert(cnode, (cap_ptr_t)args[3], &cap,
+                                    &assigned_slot);
+        }
+        *ret0 = (trap_register_t)result;
+        if (ret1 != NULL) {
+          *ret1 = (trap_register_t)assigned_slot;
         }
         break;
       }
@@ -222,9 +318,9 @@ void syscall_handler(size_t syscall_num,
         }
 
         struct capability cap_context;
-        int lookup_res = cap_table_lookup(cnode, context_slot,
-                                          CAP_TYPE_DMA_CONTEXT, CAP_RIGHT_WRITE,
-                                          &cap_context);
+        int lookup_res = cap_table_acquire(cnode, context_slot,
+                                           CAP_TYPE_DMA_CONTEXT,
+                                           CAP_RIGHT_WRITE, &cap_context);
         if (lookup_res != SYS_OK) {
           *ret0 = (trap_register_t)lookup_res;
           break;
@@ -233,14 +329,10 @@ void syscall_handler(size_t syscall_num,
         struct dma_buffer* buffer = NULL;
         enum dma_result dma_res = dma_alloc_coherent(
             (struct dma_ctx*)cap_context.object, size, alignment, &buffer);
+        // The buffer now keeps the context alive.
+        cap_release(&cap_context);
         if (dma_res != DMA_OK) {
-          *ret0 = dma_res == DMA_ERROR_NO_MEMORY
-                      ? (trap_register_t)SYS_ERR_NO_MEM
-                      : dma_res == DMA_ERROR_BUSY
-                            ? (trap_register_t)SYS_ERR_BUSY
-                            : dma_res == DMA_ERROR_UNSUPPORTED
-                                  ? (trap_register_t)SYS_ERR_UNSUPPORTED
-                                  : (trap_register_t)SYS_ERR_INVALID_ARG;
+          *ret0 = (trap_register_t)from_dma_result(dma_res);
           break;
         }
 
@@ -262,8 +354,12 @@ void syscall_handler(size_t syscall_num,
         int insert_res =
             cap_table_insert(cnode, out_slot, &cap_buffer, &assigned_slot);
         if (insert_res != SYS_OK) {
-          vmm_unmap(&caller_proc->memory_space, user_vaddr, map_size);
-          dma_free_coherent(buffer);
+          // Another thread may have unmapped part of it. Then leak the buffer
+          // instead of freeing memory which the process can still reach.
+          if (vmm_unmap(&caller_proc->memory_space, user_vaddr, map_size) ==
+              VMM_OK) {
+            dma_free_coherent(buffer);
+          }
           *ret0 = (trap_register_t)insert_res;
           break;
         }
@@ -276,46 +372,82 @@ void syscall_handler(size_t syscall_num,
       }
 
     case SYSCALL_DMA_BUFFER_FREE:
+      {
+        if (cnode == NULL) {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+          break;
+        }
+
+        cap_ptr_t slot = (cap_ptr_t)args[0];
+        struct capability cap;
+        int result = cap_table_take(cnode, slot, CAP_TYPE_DMA_BUFFER,
+                                    CAP_RIGHT_WRITE, &cap);
+        if (result == SYS_OK) {
+          result = free_dma_buffer(caller_proc, slot, &cap);
+        }
+        *ret0 = (trap_register_t)result;
+        break;
+      }
+
     case SYSCALL_DMA_BUFFER_INFO:
       {
-        if (cnode == NULL || caller_proc == NULL) {
+        if (cnode == NULL) {
           *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
           break;
         }
 
-        cap_ptr_t buffer_slot = (cap_ptr_t)args[0];
-        uint8_t required_rights = syscall_num == SYSCALL_DMA_BUFFER_FREE
-                                      ? CAP_RIGHT_WRITE
-                                      : CAP_RIGHT_READ;
-        struct capability cap_buffer;
-        int lookup_res = cap_table_lookup(cnode, buffer_slot,
-                                          CAP_TYPE_DMA_BUFFER, required_rights,
-                                          &cap_buffer);
-        if (lookup_res != SYS_OK) {
-          *ret0 = (trap_register_t)lookup_res;
-          break;
+        dma_addr_t device_addr = 0;
+        *ret0 = (trap_register_t)dma_buffer_info(cnode, (cap_ptr_t)args[0],
+                                                 &device_addr);
+        if (ret1 != NULL) {
+          *ret1 = (trap_register_t)device_addr;
         }
+        break;
+      }
 
-        struct dma_buffer* buffer = (struct dma_buffer*)cap_buffer.object;
-        if (syscall_num == SYSCALL_DMA_BUFFER_INFO) {
-          *ret0 = (trap_register_t)SYS_OK;
-          if (ret1 != NULL) {
-            *ret1 = (trap_register_t)dma_buffer_device_addr(buffer);
-          }
-          break;
-        }
-
-        size_t map_size = dma_buffer_allocation_size(buffer);
-        if (vmm_unmap(&caller_proc->memory_space, (virt_addr_t)cap_buffer.badge,
-                      map_size) != VMM_OK) {
+    case SYSCALL_DMA_CONTEXT_CREATE:
+      {
+        size_t requester_id = (size_t)args[1];
+        size_t address_bits = (size_t)args[2];
+        if (cnode == NULL || requester_id > UINT16_MAX || address_bits == 0 ||
+            address_bits > 64) {
           *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
           break;
         }
-        if (dma_free_coherent(buffer) != DMA_OK) {
-          *ret0 = (trap_register_t)SYS_ERR_BUSY;
+
+        struct capability cap_bridge;
+        int result =
+            cap_table_lookup(cnode, (cap_ptr_t)args[0], CAP_TYPE_PCI_HOST_BRIDGE,
+                             CAP_RIGHT_WRITE, &cap_bridge);
+        if (result != SYS_OK) {
+          *ret0 = (trap_register_t)result;
           break;
         }
-        *ret0 = (trap_register_t)cap_table_delete(cnode, buffer_slot);
+
+        struct dma_ctx* ctx;
+        result = from_dma_result(
+            pci_create_dma_ctx(cap_bridge.object, (uint16_t)requester_id,
+                               UINT64_MAX >> (64 - address_bits), &ctx));
+        if (result != SYS_OK) {
+          *ret0 = (trap_register_t)result;
+          break;
+        }
+
+        struct capability cap = {
+            .type = CAP_TYPE_DMA_CONTEXT,
+            .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_GRANT,
+            .object = ctx,
+        };
+        cap_ptr_t assigned_slot = 0;
+        result =
+            cap_table_insert(cnode, (cap_ptr_t)args[3], &cap, &assigned_slot);
+        if (result != SYS_OK) {
+          cap_release(&cap);
+        }
+        *ret0 = (trap_register_t)result;
+        if (ret1 != NULL) {
+          *ret1 = (trap_register_t)assigned_slot;
+        }
         break;
       }
 
@@ -420,7 +552,7 @@ void syscall_handler(size_t syscall_num,
           phys = (phys_addr_t)(uintptr_t)cap_frame.object;
           map_size = (size_t)cap_frame.badge * PMM_FRAME_SIZE;
         } else if (cap_frame.type == CAP_TYPE_MEMORY_RANGE) {
-          const struct memory_range* range = cap_frame.object;
+          struct memory_range range = memory_range_from_cap(&cap_frame);
           phys = memory_range_first_page(range);
           map_size = memory_range_mapped_size(range);
           if (perms & PAGE_EXEC) {
@@ -762,34 +894,34 @@ void syscall_handler(size_t syscall_num,
           break;
         }
 
+        // Take each capability out of its slot, reading the slot numbers once, so
+        // that none can be sent twice.
         struct capability transferred[CHANNEL_MAX_MESSAGE_CAPS];
-        const cap_ptr_t* cap_slots = (const cap_ptr_t*)user_caps;
-        int cap_err = SYS_OK;
-
-        for (size_t i = 0; i < num_caps; i++) {
-          cap_ptr_t c_slot = cap_slots[i];
-          cap_err = cap_table_lookup(cnode, c_slot, CAP_TYPE_NONE,
-                                     CAP_RIGHT_GRANT, &transferred[i]);
-          if (cap_err != SYS_OK) {
+        cap_ptr_t slots[CHANNEL_MAX_MESSAGE_CAPS];
+        const volatile cap_ptr_t* user_slots =
+            (const volatile cap_ptr_t*)user_caps;
+        int result = SYS_OK;
+        size_t taken = 0;
+        while (taken < num_caps) {
+          slots[taken] = user_slots[taken];
+          result = cap_table_take(cnode, slots[taken], CAP_TYPE_NONE,
+                                  CAP_RIGHT_GRANT, &transferred[taken]);
+          if (result != SYS_OK) {
             break;
           }
+          ++taken;
         }
 
-        if (cap_err != SYS_OK) {
-          *ret0 = (trap_register_t)cap_err;
-          break;
+        if (result == SYS_OK) {
+          struct channel_endpoint* ep =
+              (struct channel_endpoint*)cap_channel.object;
+          result = channel_write(ep, (const void*)user_data, data_len,
+                                 transferred, num_caps);
         }
-
-        for (size_t i = 0; i < num_caps; i++) {
-          cap_table_delete(cnode, cap_slots[i]);
+        if (result != SYS_OK) {
+          restore_caps(cnode, slots, transferred, taken);
         }
-
-        struct channel_endpoint* ep =
-            (struct channel_endpoint*)cap_channel.object;
-        int write_res =
-            channel_write(ep, (const void*)user_data, data_len, transferred,
-                          num_caps);
-        *ret0 = (trap_register_t)write_res;
+        *ret0 = (trap_register_t)result;
         break;
       }
 
@@ -855,7 +987,9 @@ void syscall_handler(size_t syscall_num,
           int ins_res =
               cap_table_insert(cnode, CAP_SLOT_ANY, &received_caps[i],
                                &assigned);
-          if (ins_res == SYS_OK && out_slots != NULL) {
+          if (ins_res != SYS_OK) {
+            cap_release(&received_caps[i]);
+          } else if (out_slots != NULL) {
             out_slots[i] = assigned;
           }
         }
@@ -991,24 +1125,23 @@ void syscall_handler(size_t syscall_num,
         }
 
         cap_ptr_t slot = (cap_ptr_t)args[0];
+        if (slot >= cnode->capacity) {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+          break;
+        }
         struct capability cap;
-        if (cap_table_lookup(cnode, slot, CAP_TYPE_NONE, 0, &cap) == SYS_OK) {
-          if (cap.type == CAP_TYPE_CHANNEL && cap.object != NULL) {
+        // Deleting an empty slot succeeds.
+        int result = SYS_OK;
+        if (cap_table_take(cnode, slot, CAP_TYPE_NONE, 0, &cap) == SYS_OK) {
+          if (cap.type == CAP_TYPE_CHANNEL) {
             channel_endpoint_close((struct channel_endpoint*)cap.object);
-          } else if (cap.type == CAP_TYPE_DMA_BUFFER &&
-                     caller_proc != NULL && cap.object != NULL) {
-            struct dma_buffer* buffer = (struct dma_buffer*)cap.object;
-            if (vmm_unmap(&caller_proc->memory_space,
-                          (virt_addr_t)cap.badge,
-                          dma_buffer_allocation_size(buffer)) != VMM_OK ||
-                dma_free_coherent(buffer) != DMA_OK) {
-              *ret0 = (trap_register_t)SYS_ERR_BUSY;
-              break;
-            }
+          } else if (cap.type == CAP_TYPE_DMA_BUFFER) {
+            result = free_dma_buffer(caller_proc, slot, &cap);
+          } else {
+            cap_release(&cap);
           }
         }
-        int del_res = cap_table_delete(cnode, slot);
-        *ret0 = (trap_register_t)del_res;
+        *ret0 = (trap_register_t)result;
         break;
       }
 

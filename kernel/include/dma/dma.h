@@ -38,11 +38,19 @@ enum dma_result {
 // Trusted platform setup provides the configuration in <dma/config.h>, which
 // selects direct or IOMMU-backed DMA. Creation fails with DMA_ERROR_UNSUPPORTED
 // when the device's IOMMU is unusable; it never falls back to direct DMA.
-// The context must outlive all its buffers and mappings; destroy returns
-// DMA_ERROR_BUSY while any remain. Stop new uses before destroying a context.
+// The caller owns one reference to the new context.
 enum dma_result dma_ctx_create(const struct dma_device_config* config,
                                struct dma_ctx** out);
+// For a context which is not shared. Returns DMA_ERROR_BUSY while it has any
+// buffers, mappings or other references. May be retried after a failure.
 enum dma_result dma_ctx_destroy(struct dma_ctx* ctx);
+
+// Shared ownership. Buffers and mappings also keep their context alive, so it is
+// destroyed with the last of them if that outlives the last reference. If the
+// IOMMU then fails to detach the device, the context is leaked and the device
+// cannot be given another.
+void dma_ctx_retain(struct dma_ctx* ctx);
+void dma_ctx_release(struct dma_ctx* ctx);
 
 // Allocates memory visible to both CPU and device without explicit cache sync.
 // Fails with DMA_ERROR_UNSUPPORTED if this guarantee cannot be provided.

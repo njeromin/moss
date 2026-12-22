@@ -2,6 +2,7 @@
 
 #include <common/memory.h>
 #include <common/syscall.h>
+#include <dma/dma.h>
 
 void cap_table_init(struct capability_table* table) {
   if (table == NULL) {
@@ -14,39 +15,67 @@ void cap_table_init(struct capability_table* table) {
   memory_set(table->slots, 0, sizeof(table->slots));
 }
 
-int cap_table_lookup(struct capability_table* table, cap_ptr_t slot,
-                     enum cap_type expected_type, uint8_t required_rights,
-                     struct capability* out_cap) {
+enum access {
+  ACCESS_LOOKUP,
+  ACCESS_ACQUIRE,
+  ACCESS_TAKE,
+};
+
+static int access_slot(struct capability_table* table, cap_ptr_t slot,
+                       enum cap_type expected_type, uint8_t required_rights,
+                       enum access access, struct capability* out_cap) {
   if (table == NULL || out_cap == NULL) {
     return SYS_ERR_INVALID_ARG;
   }
-
   if (slot >= table->capacity) {
     return SYS_ERR_INVALID_CAP;
   }
 
   bool irq = spin_lock_irqsave(&table->lock);
-
   struct capability* entry = &table->slots[slot];
-  if (entry->type == CAP_TYPE_NONE) {
-    spin_unlock_irqrestore(&table->lock, irq);
-    return SYS_ERR_INVALID_CAP;
+  int result = SYS_OK;
+  if (entry->type == CAP_TYPE_NONE ||
+      (expected_type != CAP_TYPE_NONE && entry->type != expected_type)) {
+    result = SYS_ERR_INVALID_CAP;
+  } else if ((entry->rights & required_rights) != required_rights) {
+    result = SYS_ERR_RIGHTS;
+  } else {
+    *out_cap = *entry;
+    if (access == ACCESS_ACQUIRE && entry->type == CAP_TYPE_DMA_CONTEXT) {
+      dma_ctx_retain(entry->object);
+    } else if (access == ACCESS_TAKE) {
+      *entry = (struct capability){0};
+    }
   }
-
-  if (expected_type != CAP_TYPE_NONE && entry->type != expected_type) {
-    spin_unlock_irqrestore(&table->lock, irq);
-    return SYS_ERR_INVALID_CAP;
-  }
-
-  if ((entry->rights & required_rights) != required_rights) {
-    spin_unlock_irqrestore(&table->lock, irq);
-    return SYS_ERR_RIGHTS;
-  }
-
-  *out_cap = *entry;
-
   spin_unlock_irqrestore(&table->lock, irq);
-  return SYS_OK;
+  return result;
+}
+
+int cap_table_lookup(struct capability_table* table, cap_ptr_t slot,
+                     enum cap_type expected_type, uint8_t required_rights,
+                     struct capability* out_cap) {
+  return access_slot(table, slot, expected_type, required_rights, ACCESS_LOOKUP,
+                     out_cap);
+}
+
+int cap_table_acquire(struct capability_table* table, cap_ptr_t slot,
+                      enum cap_type expected_type, uint8_t required_rights,
+                      struct capability* out_cap) {
+  return access_slot(table, slot, expected_type, required_rights,
+                     ACCESS_ACQUIRE, out_cap);
+}
+
+int cap_table_take(struct capability_table* table, cap_ptr_t slot,
+                   enum cap_type expected_type, uint8_t required_rights,
+                   struct capability* out_cap) {
+  return access_slot(table, slot, expected_type, required_rights, ACCESS_TAKE,
+                     out_cap);
+}
+
+void cap_release(const struct capability* cap) {
+  if (cap->type == CAP_TYPE_DMA_CONTEXT) {
+    dma_ctx_release(cap->object);
+  }
 }
 
 int cap_table_insert(struct capability_table* table, cap_ptr_t slot,
@@ -117,23 +146,26 @@ int cap_table_copy(struct capability_table* src_table, cap_ptr_t src_slot,
     return SYS_ERR_INVALID_ARG;
   }
 
-  struct capability src_cap;
-  int lookup_res =
-      cap_table_lookup(src_table, src_slot, CAP_TYPE_NONE, 0, &src_cap);
-  if (lookup_res != SYS_OK) {
-    return lookup_res;
+  struct capability cap;
+  int result = cap_table_acquire(src_table, src_slot, CAP_TYPE_NONE, 0, &cap);
+  if (result != SYS_OK) {
+    return result;
   }
-
-  struct capability new_cap = src_cap;
   if (rights_mask != 0) {
-    new_cap.rights &= rights_mask;
+    cap.rights &= rights_mask;
   }
   if (badge != 0) {
-    if (src_cap.type != CAP_TYPE_CHANNEL) {
+    if (cap.type != CAP_TYPE_CHANNEL) {
+      cap_release(&cap);
       return SYS_ERR_INVALID_ARG;
     }
-    new_cap.badge = badge;
+    cap.badge = badge;
   }
 
-  return cap_table_insert(dest_table, dest_slot, &new_cap, out_assigned_slot);
+  // The new slot takes over the reference.
+  result = cap_table_insert(dest_table, dest_slot, &cap, out_assigned_slot);
+  if (result != SYS_OK) {
+    cap_release(&cap);
+  }
+  return result;
 }

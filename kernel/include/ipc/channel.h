@@ -44,7 +44,8 @@ int init_channels(void);
 int channel_create_pair(struct channel_endpoint** out_ep0,
                         struct channel_endpoint** out_ep1);
 
-// Write message and transfer capabilities to peer
+// Write message and transfer capabilities to peer. The capabilities still belong
+// to the caller if this fails.
 int channel_write(struct channel_endpoint* ep, const void* user_data,
                   size_t data_len, struct capability* transferred_caps,
                   size_t num_caps);

@@ -40,27 +40,21 @@ void process_destroy(struct process* proc) {
     return;
   }
 
-  for (size_t i = 0; i < proc->capabilities.capacity; i++) {
-    if (proc->capabilities.slots[i].type == CAP_TYPE_CHANNEL &&
-        proc->capabilities.slots[i].object != NULL) {
-      channel_endpoint_close(
-          (struct channel_endpoint*)proc->capabilities.slots[i].object);
-      proc->capabilities.slots[i].type = CAP_TYPE_NONE;
-      proc->capabilities.slots[i].object = NULL;
-    } else if (proc->capabilities.slots[i].type == CAP_TYPE_DMA_BUFFER &&
-               proc->capabilities.slots[i].object != NULL) {
-      struct capability* cap = &proc->capabilities.slots[i];
-      struct dma_buffer* buffer = (struct dma_buffer*)cap->object;
-      if (vmm_unmap(&proc->memory_space, (virt_addr_t)cap->badge,
-                    dma_buffer_allocation_size(buffer)) == VMM_OK) {
-        dma_free_coherent(buffer);
-      }
-      cap->type = CAP_TYPE_NONE;
-      cap->object = NULL;
-    }
-  }
-
+  // This removes every CPU mapping, so that DMA buffers can be freed below even
+  // if the process had already unmapped them.
   vmm_destroy_space(&proc->memory_space);
+
+  for (size_t i = 0; i < proc->capabilities.capacity; i++) {
+    struct capability* cap = &proc->capabilities.slots[i];
+    if (cap->type == CAP_TYPE_CHANNEL && cap->object != NULL) {
+      channel_endpoint_close((struct channel_endpoint*)cap->object);
+    } else if (cap->type == CAP_TYPE_DMA_BUFFER) {
+      dma_free_coherent((struct dma_buffer*)cap->object);
+    } else {
+      cap_release(cap);
+    }
+    *cap = (struct capability){0};
+  }
 
   kmem_cache_free(&proc_cache, proc);
 }

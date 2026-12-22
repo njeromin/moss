@@ -186,6 +186,65 @@ int self_test(void) {
     return 24;
   }
 
+  // Test 18: Slices of a device range stay inside it and reach the right page
+  size_t config_size;
+  if (sys_memory_range_info(CAP_SLOT_PCI_CONFIG, MEMORY_RANGE_SIZE,
+                            &config_size) == SYS_OK) {
+    const size_t device_1 = 1 << 15;
+    uint32_t outer;
+    uint32_t inner;
+    size_t base;
+    size_t address;
+    if (sys_memory_range_slice(CAP_SLOT_PCI_CONFIG, 0, config_size + FRAME_SIZE,
+                               CAP_SLOT_ANY, &outer) != SYS_ERR_INVALID_ARG ||
+        sys_memory_range_slice(CAP_SLOT_PCI_CONFIG, config_size, FRAME_SIZE,
+                               CAP_SLOT_ANY, &outer) != SYS_ERR_INVALID_ARG ||
+        sys_memory_range_slice(CAP_SLOT_PCI_CONFIG, FRAME_SIZE,
+                               (size_t)0 - FRAME_SIZE, CAP_SLOT_ANY,
+                               &outer) != SYS_ERR_INVALID_ARG ||
+        sys_memory_range_slice(CAP_SLOT_PCI_CONFIG, 8, FRAME_SIZE, CAP_SLOT_ANY,
+                               &outer) != SYS_ERR_INVALID_ARG ||
+        sys_memory_range_slice(CAP_SLOT_PCI_CONFIG, 0, 0, CAP_SLOT_ANY,
+                               &outer) != SYS_ERR_INVALID_ARG) {
+      return 25;
+    }
+    // A slice of a slice is relative to it and cannot reach back outside.
+    if (sys_memory_range_slice(CAP_SLOT_PCI_CONFIG, device_1, 2 * FRAME_SIZE,
+                               CAP_SLOT_ANY, &outer) != SYS_OK ||
+        sys_memory_range_slice(outer, FRAME_SIZE, 2 * FRAME_SIZE, CAP_SLOT_ANY,
+                               &inner) != SYS_ERR_INVALID_ARG ||
+        sys_memory_range_slice(outer, FRAME_SIZE, FRAME_SIZE, CAP_SLOT_ANY,
+                               &inner) != SYS_OK ||
+        sys_memory_range_info(CAP_SLOT_PCI_CONFIG, MEMORY_RANGE_DEVICE_ADDRESS,
+                              &base) != SYS_OK ||
+        sys_memory_range_info(inner, MEMORY_RANGE_DEVICE_ADDRESS, &address) !=
+            SYS_OK ||
+        address != base + device_1 + FRAME_SIZE) {
+      return 26;
+    }
+    // Mapping a slice reaches the same registers as mapping the whole range.
+    const uintptr_t whole_vaddr = 0x40000000ULL;
+    if (sys_vspace_map(CAP_SLOT_VSPACE, outer, test_vaddr, PROT_READ) !=
+            SYS_OK ||
+        sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_PCI_CONFIG, whole_vaddr,
+                       PROT_READ) != SYS_OK ||
+        *(const volatile uint32_t*)test_vaddr !=
+            *(const volatile uint32_t*)(whole_vaddr + device_1) ||
+        sys_vspace_unmap(CAP_SLOT_VSPACE, whole_vaddr, config_size) != SYS_OK ||
+        sys_vspace_unmap(CAP_SLOT_VSPACE, test_vaddr, 2 * FRAME_SIZE) !=
+            SYS_OK) {
+      return 28;
+    }
+    sys_cap_delete(inner);
+    sys_cap_delete(outer);
+  }
+
+  // Test 19: The address of ordinary memory is not revealed
+  if (sys_memory_range_info(CAP_SLOT_INITRAMFS, MEMORY_RANGE_DEVICE_ADDRESS,
+                            NULL) != SYS_ERR_INVALID_ARG) {
+    return 27;
+  }
+
   // All tests passed successfully!
   return 0;
 }

@@ -240,6 +240,23 @@ int main(void) {
   assert(dma_ctx_destroy(ctx) == DMA_OK);
   assert(!fake.domain_live && !fake.attached);
 
+  // A shared context lasts until its last reference and buffer have gone.
+  assert(dma_ctx_create(&config, &ctx) == DMA_OK);
+  dma_ctx_retain(ctx);
+  assert(dma_ctx_destroy(ctx) == DMA_ERROR_BUSY);
+  dma_ctx_release(ctx);
+  assert(fake.domain_live && fake.attached);
+  assert(dma_alloc_coherent(ctx, 1, 1, &buffer) == DMA_OK);
+  assert(dma_alloc_coherent(ctx, 1, 1, &second) == DMA_OK);
+  dma_ctx_release(ctx);
+  assert(dma_free_coherent(buffer) == DMA_OK);
+  assert(fake.domain_live && fake.attached);
+  assert(dma_free_coherent(second) == DMA_OK);
+  assert(!fake.domain_live && !fake.attached);
+  assert(dma_ctx_create(&config, &ctx) == DMA_OK);
+  dma_ctx_release(ctx);
+  assert(!fake.domain_live && !fake.attached);
+
   // The device's address mask limits allocation below the IOMMU's own limit.
   config.address_mask = 0x3fff;
   config.reserved_count = 0;

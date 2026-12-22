@@ -14,17 +14,16 @@ static const struct iommu_fdt_driver* const drivers[] = {
     NULL,
 };
 
-static void probe(const void* dtb, const struct fdt_node* node,
-                  phys_addr_t regs, size_t regs_size, void* context) {
+static void probe(const struct device_tree_device* device, void* context) {
   const struct iommu_fdt_driver* driver = context;
   // Devices refer to their IOMMU by phandle.
   uint32_t phandle;
-  if (fdt_property_u32(dtb, node, "phandle", &phandle) != 0) {
+  if (fdt_property_u32(device->dtb, &device->node, "phandle", &phandle) != 0) {
     console_log(_CONSOLE_LOG_SUBJECT, "Skipping %s node: no phandle.\n",
                 driver->compatible);
     return;
   }
-  driver->probe(phandle, regs, regs_size);
+  driver->probe(phandle, device->regs, device->regs_size);
 }
 
 void iommu_init(const struct device_discovery_info* discovery) {

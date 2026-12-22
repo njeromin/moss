@@ -25,16 +25,11 @@
 
 // Give initd a range, if this machine has it.
 static void grant_range(struct process* proc, cap_ptr_t slot,
-                        struct memory_range* range, uint8_t rights) {
-  if (range == NULL) {
-    return;
+                        struct memory_range range, uint8_t rights) {
+  if (range.size != 0) {
+    struct capability cap = memory_range_to_cap(range, rights);
+    cap_table_insert(&proc->capabilities, slot, &cap, NULL);
   }
-  struct capability cap = {
-      .type = CAP_TYPE_MEMORY_RANGE,
-      .rights = rights,
-      .object = range,
-  };
-  cap_table_insert(&proc->capabilities, slot, &cap, NULL);
 }
 
 static void init_userspace(const struct device_discovery_info* discovery) {
@@ -88,13 +83,24 @@ static void init_userspace(const struct device_discovery_info* discovery) {
   uintptr_t initramfs;
   size_t initramfs_size;
   if (get_initramfs_addr(discovery, &initramfs, &initramfs_size) == 0) {
-    grant_range(proc, CAP_SLOT_INITRAMFS,
-                memory_range_create(arch_virt_to_phys(initramfs),
-                                    initramfs_size),
-                CAP_RIGHT_READ);
+    struct memory_range range = {.phys = arch_virt_to_phys(initramfs),
+                                 .size = initramfs_size};
+    grant_range(proc, CAP_SLOT_INITRAMFS, range, CAP_RIGHT_READ);
   }
-  grant_range(proc, CAP_SLOT_PCI_CONFIG, pci_find_config_space(discovery),
-              CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_GRANT);
+  const uint8_t device_rights =
+      CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_GRANT;
+  const struct pci_host_bridge* bridge = pci_find_host_bridge(discovery);
+  if (bridge != NULL) {
+    grant_range(proc, CAP_SLOT_PCI_CONFIG, bridge->config, device_rights);
+    grant_range(proc, CAP_SLOT_PCI_MEMORY, bridge->memory, device_rights);
+    struct capability cap_bridge = {
+        .type = CAP_TYPE_PCI_HOST_BRIDGE,
+        .rights = device_rights,
+        .object = (void*)bridge,
+    };
+    cap_table_insert(&proc->capabilities, CAP_SLOT_PCI_BRIDGE, &cap_bridge,
+                     NULL);
+  }
 
   console_log(_CONSOLE_LOG_SUBJECT,
               "Scheduling init task (tid=%zu, entry=0x%zx).\n", task->tid,

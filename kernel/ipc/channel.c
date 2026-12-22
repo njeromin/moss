@@ -52,6 +52,8 @@ static void free_channel_message(struct channel_message* msg) {
       pmm_free(phys, count);
     } else if (msg->caps[i].type == CAP_TYPE_CHANNEL) {
       channel_endpoint_close((struct channel_endpoint*)msg->caps[i].object);
+    } else {
+      cap_release(&msg->caps[i]);
     }
   }
 
@@ -223,12 +225,14 @@ int channel_write(struct channel_endpoint* ep, const void* user_data,
 
   if (peer == NULL) {
     unlock_channel_pair(ep, NULL, irq_ep, irq_peer);
+    msg->num_caps = 0;
     free_channel_message(msg);
     return SYS_ERR_PEER_CLOSED;
   }
 
   if (peer->message_count >= CHANNEL_MAX_QUEUE_DEPTH) {
     unlock_channel_pair(ep, peer, irq_ep, irq_peer);
+    msg->num_caps = 0;
     free_channel_message(msg);
     return SYS_ERR_WOULD_BLOCK;
   }

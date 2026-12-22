@@ -26,8 +26,9 @@ struct dma_ctx {
   uintptr_t table_phys;
   size_t table_frames;
 
-  // Protects live_objects and iova.
+  // Protects references, live_objects and iova.
   struct spinlock lock;
+  size_t references;
   size_t live_objects;
 };
 
@@ -105,10 +106,16 @@ static void ctx_add_object(struct dma_ctx* ctx) {
   spin_unlock_irqrestore(&ctx->lock, irq);
 }
 
+static enum dma_result ctx_teardown(struct dma_ctx* ctx);
+
 static void ctx_remove_object(struct dma_ctx* ctx) {
   bool irq = spin_lock_irqsave(&ctx->lock);
   --ctx->live_objects;
+  bool last = ctx->live_objects == 0 && ctx->references == 0;
   spin_unlock_irqrestore(&ctx->lock, irq);
+  if (last) {
+    ctx_teardown(ctx);
+  }
 }
 
 static bool direct_address(const struct dma_ctx* ctx, uintptr_t phys,
@@ -282,6 +289,7 @@ enum dma_result dma_ctx_create(const struct dma_device_config* config,
   }
   ctx->address_mask = config->address_mask;
   ctx->coherent = config->coherent;
+  ctx->references = 1;
   spinlock_init(&ctx->lock);
   enum dma_result result = config->iommu != NULL ? init_iommu(ctx, config)
                                                  : init_direct(ctx, config);
@@ -293,16 +301,8 @@ enum dma_result dma_ctx_create(const struct dma_device_config* config,
   return DMA_OK;
 }
 
-enum dma_result dma_ctx_destroy(struct dma_ctx* ctx) {
-  if (ctx == NULL) {
-    return DMA_ERROR_INVALID_INPUT;
-  }
-  bool irq = spin_lock_irqsave(&ctx->lock);
-  bool busy = ctx->live_objects != 0;
-  spin_unlock_irqrestore(&ctx->lock, irq);
-  if (busy) {
-    return DMA_ERROR_BUSY;
-  }
+// Nothing else may use the context, unless this fails.
+static enum dma_result ctx_teardown(struct dma_ctx* ctx) {
   if (ctx->domain != NULL) {
     enum iommu_result result = iommu_detach(ctx->domain, ctx->endpoint_id);
     if (result != IOMMU_OK) {
@@ -315,6 +315,32 @@ enum dma_result dma_ctx_destroy(struct dma_ctx* ctx) {
     return DMA_ERROR_INTERNAL;
   }
   return DMA_OK;
+}
+
+enum dma_result dma_ctx_destroy(struct dma_ctx* ctx) {
+  if (ctx == NULL) {
+    return DMA_ERROR_INVALID_INPUT;
+  }
+  bool irq = spin_lock_irqsave(&ctx->lock);
+  bool busy = ctx->live_objects != 0 || ctx->references != 1;
+  spin_unlock_irqrestore(&ctx->lock, irq);
+  return busy ? DMA_ERROR_BUSY : ctx_teardown(ctx);
+}
+
+void dma_ctx_retain(struct dma_ctx* ctx) {
+  bool irq = spin_lock_irqsave(&ctx->lock);
+  ++ctx->references;
+  spin_unlock_irqrestore(&ctx->lock, irq);
+}
+
+void dma_ctx_release(struct dma_ctx* ctx) {
+  bool irq = spin_lock_irqsave(&ctx->lock);
+  --ctx->references;
+  bool last = ctx->live_objects == 0 && ctx->references == 0;
+  spin_unlock_irqrestore(&ctx->lock, irq);
+  if (last) {
+    ctx_teardown(ctx);
+  }
 }
 
 static enum dma_result alloc_coherent_iommu(struct dma_ctx* ctx,

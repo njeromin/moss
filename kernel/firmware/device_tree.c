@@ -54,10 +54,15 @@ static const char* visit_node(const struct search* search,
     return "unsupported register description";
   }
   const uint8_t* reg = data;
-  search->visit(
-      search->dtb, node, read_cells(reg, bus->address_cells),
-      read_cells(reg + bus->address_cells * sizeof(uint32_t), bus->size_cells),
-      search->context);
+  const struct device_tree_device device = {
+      .dtb = search->dtb,
+      .node = *node,
+      .regs = read_cells(reg, bus->address_cells),
+      .regs_size = read_cells(reg + bus->address_cells * sizeof(uint32_t),
+                              bus->size_cells),
+      .address_cells = bus->address_cells,
+  };
+  search->visit(&device, search->context);
   return NULL;
 }
 

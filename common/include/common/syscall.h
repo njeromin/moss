@@ -21,11 +21,15 @@
 #define SYSCALL_FRAME_FREE 0x15
 // Query a memory range capability, which SYSCALL_VSPACE_MAP maps like a frame.
 #define SYSCALL_MEMORY_RANGE_INFO 0x16
+// Create a capability for a page-aligned part of a memory range.
+#define SYSCALL_MEMORY_RANGE_SLICE 0x17
 
 // SYSCALL_MEMORY_RANGE_INFO fields
 #define MEMORY_RANGE_SIZE 0
 // Where the range starts within its first mapped page.
 #define MEMORY_RANGE_PAGE_OFFSET 1
+// Physical address, for device registers only.
+#define MEMORY_RANGE_DEVICE_ADDRESS 2
 
 // Task Management Syscalls
 #define SYSCALL_TASK_CREATE 0x20
@@ -63,6 +67,10 @@
 #define SYSCALL_DMA_BUFFER_ALLOC 0x50
 #define SYSCALL_DMA_BUFFER_FREE 0x51
 #define SYSCALL_DMA_BUFFER_INFO 0x52
+// Create the DMA context of a PCI function, identified by its requester ID. Fails
+// with SYS_ERR_UNSUPPORTED unless an IOMMU confines the device to memory mapped
+// for it, and with SYS_ERR_BUSY if the function already has a context.
+#define SYSCALL_DMA_CONTEXT_CREATE 0x53
 
 // Syscall Error Codes
 enum syscall_error {
@@ -91,6 +99,10 @@ enum syscall_error {
 #define CAP_SLOT_INITRAMFS 4
 // Memory range of the PCI configuration space, if the machine has one
 #define CAP_SLOT_PCI_CONFIG 5
+// Memory range from which PCI device registers (BARs) are allocated
+#define CAP_SLOT_PCI_MEMORY 6
+// PCI host bridge, from which DMA contexts are created
+#define CAP_SLOT_PCI_BRIDGE 7
 
 // Special slot specifier to request the next free slot
 #define CAP_SLOT_ANY ((uint32_t)-1)
