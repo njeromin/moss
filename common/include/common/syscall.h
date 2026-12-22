@@ -129,12 +129,21 @@ enum syscall_error {
   SYS_ERR_BUSY = -13,
 };
 
+// Capability rights. SYSCALL_CAP_COPY takes a mask of those to keep, or
+// CAP_RIGHT_NONE to keep them all.
+#define CAP_RIGHT_NONE 0u
+#define CAP_RIGHT_READ (1u << 0)
+#define CAP_RIGHT_WRITE (1u << 1)
+#define CAP_RIGHT_CALL (1u << 2)
+// Allows it to be sent through a channel.
+#define CAP_RIGHT_GRANT (1u << 3)
+
 // Reserved Initial Capability Slots
 #define CAP_SLOT_NULL 0
 #define CAP_SLOT_VSPACE 1
 #define CAP_SLOT_CNODE 2
 #define CAP_SLOT_TASK 3
-// Read-only memory range holding the initramfs archive (initd only)
+// Read-only memory range holding the initramfs archive
 #define CAP_SLOT_INITRAMFS 4
 // Memory range of the PCI configuration space, if the machine has one
 #define CAP_SLOT_PCI_CONFIG 5

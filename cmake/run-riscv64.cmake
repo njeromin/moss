@@ -12,6 +12,15 @@ set(args -machine virt,iommu-sys=on -cpu rv64,ssdbltrp=true,smdbltrp=true,zicfil
 if(INITRAMFS)
     list(APPEND args -initrd "${INITRAMFS}")
 endif()
+if(DISK)
+    if(NOT EXISTS "${DISK}")
+        message(FATAL_ERROR "No disk image at ${DISK} (set by QEMU_DISK)")
+    endif()
+    # QEMU separates options with commas, and takes two for a literal one.
+    string(REPLACE "," ",," disk_path "${DISK}")
+    list(APPEND args -drive "if=none,id=disk,format=raw,file=${disk_path}"
+        -device virtio-blk-pci,drive=disk,iommu_platform=on,disable-legacy=on)
+endif()
 list(APPEND args -nographic)
 if(MODE STREQUAL "debug")
     list(APPEND args -S -gdb tcp:127.0.0.1:1234)

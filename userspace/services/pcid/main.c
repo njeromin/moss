@@ -4,8 +4,10 @@
 #include <syscall.h>
 #include <common/fdt.h>
 #include <common/fdt_pci.h>
+#include <pci/devices.h>
 #include "bars.h"
 #include "config.h"
+#include "drivers.h"
 
 #define DEVICES_PER_BUS 32
 #define FUNCTIONS_PER_DEVICE 8
@@ -16,14 +18,15 @@ static const void* dtb;
 static struct fdt_node bridge;
 
 // Devices behind bridges are not configured, so only look at the root bus.
-static void report_interrupt(struct pci_function at) {
-  uint32_t line;
+static bool find_interrupt(struct pci_function at, uint32_t* line) {
   unsigned pin = INTERRUPT_PIN(config_read(at, REG_INTERRUPT));
-  if (at.bus == 0 && pin != 0 &&
-      fdt_pci_interrupt_line(dtb, &bridge, at.device, pin, &line) == 0) {
-    log_line("pcid: %02x:%02x.%u interrupt line %u", at.bus, at.device,
-             at.function, line);
+  if (at.bus != 0 || pin == 0 ||
+      fdt_pci_interrupt_line(dtb, &bridge, at.device, pin, line) != 0) {
+    return false;
   }
+  log_line("pcid: %02x:%02x.%u interrupt line %u", at.bus, at.device,
+           at.function, *line);
+  return true;
 }
 
 // Report and configure a function. Returns whether it exists.
@@ -35,8 +38,17 @@ static bool add_function(struct pci_function at, struct bar_window* window) {
   log_line("pcid: %02x:%02x.%u %04x:%04x class %06x", at.bus, at.device,
            at.function, id & 0xffff, id >> 16, config_read(at, REG_CLASS) >> 8);
   if (HEADER_TYPE(config_read(at, REG_HEADER)) == HEADER_TYPE_DEVICE) {
-    bars_assign(at, window);
-    report_interrupt(at);
+    struct bars bars;
+    uint32_t line;
+    bool placed = bars_assign(at, window, &bars);
+    bool has_interrupt = find_interrupt(at, &line);
+    const struct driver* driver = driver_find(id);
+    if (driver != NULL && placed && has_interrupt) {
+      driver_start(driver, at, window, &bars, line);
+    } else if (driver != NULL) {
+      log_line("pcid: %02x:%02x.%u cannot be used", at.bus, at.device,
+               at.function);
+    }
   }
   return true;
 }
@@ -59,13 +71,14 @@ static int find_window(struct bar_window* window) {
     err = sys_memory_range_info(CAP_SLOT_PCI_MEMORY, MEMORY_RANGE_SIZE, &size);
   }
   if (err == SYS_OK) {
+    window->start = address;
     window->next = address;
     window->end = address + size;
   }
   return err;
 }
 
-int main(void) {
+static int run(void) {
   size_t config_size;
   struct bar_window window;
   int err = map_config(&config_size);
@@ -81,8 +94,11 @@ int main(void) {
       fdt_find_compatible(dtb, "pci-host-ecam-generic", &bridge) != 0) {
     err = SYS_ERR_NOT_FOUND;
   }
+  if (err == SYS_OK) {
+    err = drivers_init();
+  }
   if (err != SYS_OK) {
-    log_line("pcid: cannot access the host bridge (error -%u)", (unsigned)-err);
+    log_line("pcid: cannot start (error -%u)", (unsigned)-err);
     return 1;
   }
 
@@ -107,4 +123,11 @@ int main(void) {
   }
   log_line("pcid: found %u functions", count);
   return 0;
+}
+
+int main(void) {
+  int result = run();
+  // Exiting does not close it, and this shows that there are no more devices.
+  sys_cap_delete(PCID_SLOT_DEVICES);
+  return result;
 }

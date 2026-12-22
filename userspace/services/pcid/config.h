@@ -21,6 +21,7 @@
 #define COMMAND_IO (1u << 0)
 #define COMMAND_MEMORY (1u << 1)
 #define COMMAND_BUS_MASTER (1u << 2)
+#define COMMAND_NO_INTERRUPT (1u << 10)
 // The upper half of REG_COMMAND holds write-one-to-clear status bits.
 #define COMMAND_MASK 0xffffu
 

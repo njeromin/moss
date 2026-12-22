@@ -26,14 +26,6 @@ enum cap_type {
   CAP_TYPE_IRQ,
 };
 
-enum cap_rights {
-  CAP_RIGHT_NONE = 0,
-  CAP_RIGHT_READ = (1u << 0),
-  CAP_RIGHT_WRITE = (1u << 1),
-  CAP_RIGHT_CALL = (1u << 2),
-  CAP_RIGHT_GRANT = (1u << 3),
-};
-
 struct capability {
   enum cap_type type;
   uint8_t rights;

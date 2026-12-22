@@ -4,7 +4,6 @@
 #include <stdbool.h>
 #include <syscall.h>
 
-#define BAR_COUNT 6
 #define BAR_IO (1u << 0)
 #define BAR_TYPE_MASK (3u << 1)
 #define BAR_TYPE_64 (2u << 1)
@@ -25,7 +24,9 @@ static bool allocate(struct bar_window* window, uint64_t size, uint64_t* out) {
   return true;
 }
 
-void bars_assign(struct pci_function at, struct bar_window* window) {
+bool bars_assign(struct pci_function at, struct bar_window* window,
+                 struct bars* bars) {
+  *bars = (struct bars){0};
   // Sizing writes temporary addresses, which the device must not respond to.
   uint32_t command = config_read(at, REG_COMMAND) & COMMAND_MASK &
                      ~(COMMAND_IO | COMMAND_MEMORY | COMMAND_BUS_MASTER);
@@ -63,6 +64,8 @@ void bars_assign(struct pci_function at, struct bar_window* window) {
       log_line("pcid: %02x:%02x.%u bar %u at 0x%08x, %u KiB", at.bus, at.device,
                at.function, bar, (unsigned)address,
                (unsigned)((size + 1023) / 1024));
+      bars->address[bar] = address;
+      bars->size[bar] = size;
       assigned = true;
     } else {
       log_line("pcid: %02x:%02x.%u bar %u does not fit", at.bus, at.device,
@@ -79,4 +82,5 @@ void bars_assign(struct pci_function at, struct bar_window* window) {
   if (assigned && complete) {
     config_write(at, REG_COMMAND, command | COMMAND_MEMORY);
   }
+  return complete;
 }

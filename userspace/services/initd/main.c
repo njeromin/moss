@@ -1,10 +1,14 @@
 #include <log.h>
 #include <memory_range.h>
+#include <stdbool.h>
 #include <syscall.h>
 #include <common/cpio.h>
 #include <common/fdt.h>
 #include <common/fdt_pci.h>
+#include <blk/client.h>
+#include <pci/devices.h>
 #include <program/program.h>
+#include "blk_test.h"
 #include "dma_test.h"
 #include "ipc_test.h"
 #include "irq_test.h"
@@ -44,30 +48,77 @@ static int grant_pci_lines(const struct program* pcid, const void* dtb) {
   return err;
 }
 
-static int grant_pcid(const struct program* pcid, const void* dtb) {
+static int grant_pcid(const struct program* pcid, const void* dtb,
+                      uint32_t devices) {
   const uint32_t slots[] = {CAP_SLOT_PCI_CONFIG, CAP_SLOT_PCI_MEMORY,
-                            CAP_SLOT_PCI_BRIDGE, CAP_SLOT_DEVICE_TREE};
+                            CAP_SLOT_PCI_BRIDGE, CAP_SLOT_DEVICE_TREE,
+                            CAP_SLOT_INITRAMFS};
   for (size_t i = 0; i < sizeof(slots) / sizeof(slots[0]); ++i) {
     int err = program_grant(pcid, slots[i], slots[i]);
     if (err != SYS_OK) {
       return err;
     }
   }
-  return grant_pci_lines(pcid, dtb);
+  int err = program_grant(pcid, devices, PCID_SLOT_DEVICES);
+  return err == SYS_OK ? grant_pci_lines(pcid, dtb) : err;
 }
 
-static int start_pcid(const struct cpio_file* file, const void* dtb) {
+static int start_pcid(const struct cpio_file* file, const void* dtb,
+                      uint32_t devices) {
   struct program pcid;
   int err = program_load(file->data, file->size, SCRATCH_VADDR, &pcid);
   if (err != SYS_OK) {
     return err;
   }
-  err = grant_pcid(&pcid, dtb);
+  err = grant_pcid(&pcid, dtb, devices);
   if (err != SYS_OK) {
     program_destroy(&pcid);
     return err;
   }
   return program_start(&pcid);
+}
+
+static void use_disk(uint32_t channel) {
+  struct blk_info info;
+  int status = blk_get_info(channel, &info);
+  if (status != BLK_OK) {
+    log_line("initd: disk is not available (error -%u)", (unsigned)-status);
+    sys_cap_delete(channel);
+    return;
+  }
+  log_line("initd: disk has %u sectors", (unsigned)info.sectors);
+  // Nothing uses disks yet, so leave the channel open.
+  bool is_test_disk;
+  int failed_step = blk_test(channel, &info, &is_test_disk);
+  if (failed_step != 0) {
+    log_line("initd: disk test failed at step %u", (unsigned)failed_step);
+  } else if (is_test_disk) {
+    log_line("initd: %s disk test passed",
+             info.read_only ? "read-only" : "writable");
+  }
+}
+
+// Take over the devices which pcid finds, until it has finished.
+static void use_devices(uint32_t devices) {
+  for (;;) {
+    sys_object_wait_one(devices, SIGNAL_READABLE | SIGNAL_PEER_CLOSED,
+                        TIMEOUT_FOREVER, NULL);
+    struct pci_device device;
+    uint32_t channel;
+    size_t size;
+    size_t cap_count;
+    if (sys_channel_read(devices, &device, sizeof(device), &size, &channel, 1,
+                         &cap_count) != SYS_OK ||
+        size != sizeof(device) || cap_count != 1) {
+      break;
+    }
+    if (device.kind == PCI_DEVICE_BLOCK) {
+      use_disk(channel);
+    } else {
+      sys_cap_delete(channel);
+    }
+  }
+  sys_cap_delete(devices);
 }
 
 int main(void) {
@@ -131,11 +182,20 @@ int main(void) {
   // Machines without PCI have no configuration space capability.
   if (sys_memory_range_info(CAP_SLOT_PCI_CONFIG, MEMORY_RANGE_SIZE, NULL) ==
       SYS_OK) {
-    err = start_pcid(&pcid, dtb);
+    uint32_t devices;
+    uint32_t pcid_end;
+    err =
+        sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, &devices, &pcid_end);
+    if (err == SYS_OK) {
+      err = start_pcid(&pcid, dtb, pcid_end);
+      // Only pcid keeps it, to show when it has finished.
+      sys_cap_delete(pcid_end);
+    }
     if (err != SYS_OK) {
       log_line("initd: cannot start pcid (error -%u)", (unsigned)-err);
       return 1;
     }
+    use_devices(devices);
   }
   return 0;
 }

@@ -76,9 +76,12 @@ endfunction()
 # User-space libraries and programme subdirectories
 add_subdirectory(libfsd)
 add_subdirectory(libprogram)
+add_subdirectory(libpci)
+add_subdirectory(libblk)
 add_subdirectory(services/initd)
 add_subdirectory(services/ext2d)
 add_subdirectory(services/pcid)
+add_subdirectory(services/virtioblkd)
 
 # List of user-space programmes to package into the CPIO newc archive.
 # Future programmes or services can be added to this list or registered using
@@ -87,6 +90,7 @@ set(USERSPACE_PROGRAMS
     initd
     ext2d
     pcid
+    virtioblkd
 )
 
 foreach(prog IN LISTS USERSPACE_PROGRAMS)
