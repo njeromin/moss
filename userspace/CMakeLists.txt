@@ -11,6 +11,7 @@ target_link_options(userspace_options INTERFACE
 if(OS_ARCH STREQUAL "riscv64")
     target_compile_options(userspace_options INTERFACE
         -march=rv64imac_zicfilp1p0 -menable-experimental-extensions -fcf-protection=branch
+        -mcf-branch-label-scheme=unlabeled
         -mabi=lp64 -mcmodel=medany -mno-relax)
     target_link_options(userspace_options INTERFACE
         -march=rv64imac_zicfilp1p0 -menable-experimental-extensions

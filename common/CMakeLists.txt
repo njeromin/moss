@@ -12,6 +12,7 @@ target_compile_options(common PRIVATE
 if(OS_ARCH STREQUAL "riscv64")
     target_compile_options(common PRIVATE
         -march=rv64imac_zicfilp1p0 -menable-experimental-extensions -fcf-protection=branch
+        -mcf-branch-label-scheme=unlabeled
         -mabi=lp64 -mcmodel=medany -mno-relax)
 endif()
 
