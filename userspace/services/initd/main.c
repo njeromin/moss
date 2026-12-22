@@ -2,6 +2,7 @@
 #include <syscall.h>
 #include <common/cpio.h>
 #include "dma_test.h"
+#include "ipc_test.h"
 #include "self_test.h"
 #include "spawn.h"
 
@@ -60,6 +61,11 @@ int main(void) {
     return failed_step;
   }
   log_line("initd: self test passed");
+  failed_step = ipc_test();
+  if (failed_step != 0) {
+    log_line("initd: IPC test failed at step %u", (unsigned)failed_step);
+    return failed_step;
+  }
   failed_step = dma_test();
   if (failed_step != 0) {
     log_line("initd: DMA test failed at step %u", (unsigned)failed_step);

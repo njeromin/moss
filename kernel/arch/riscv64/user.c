@@ -20,3 +20,9 @@ void arch_user_context_init(struct trap_frame* tf, uintptr_t entry_point,
 void arch_user_context_set_tls(struct trap_frame* tf, uintptr_t tls_base) {
   tf->tp = tls_base;
 }
+
+void arch_user_context_set_results(struct trap_frame* tf, uintptr_t result,
+                                   uintptr_t value) {
+  tf->a0 = result;
+  tf->a1 = value;
+}

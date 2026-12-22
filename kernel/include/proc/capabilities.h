@@ -21,6 +21,7 @@ enum cap_type {
   CAP_TYPE_DMA_BUFFER,
   CAP_TYPE_MEMORY_RANGE,
   CAP_TYPE_PCI_HOST_BRIDGE,
+  CAP_TYPE_NOTIFICATION,
 };
 
 enum cap_rights {
@@ -65,8 +66,8 @@ int cap_table_take(struct capability_table* table, cap_ptr_t slot,
                    enum cap_type expected_type, uint8_t required_rights,
                    struct capability* out_cap);
 
-// Drop a capability's reference to its object. Only DMA contexts are counted;
-// this does nothing for other types.
+// Drop a capability's reference to its object. Channel endpoints,
+// notifications and DMA contexts are counted; this does nothing for other types.
 void cap_release(const struct capability* cap);
 
 // Insert a capability into a slot (or find first free slot if slot == CAP_SLOT_ANY).

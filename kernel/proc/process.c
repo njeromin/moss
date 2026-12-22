@@ -2,7 +2,6 @@
 
 #include <common/memory.h>
 #include <dma/dma.h>
-#include <ipc/channel.h>
 #include <memory/kmem_cache.h>
 #include <proc/capabilities.h>
 
@@ -46,9 +45,7 @@ void process_destroy(struct process* proc) {
 
   for (size_t i = 0; i < proc->capabilities.capacity; i++) {
     struct capability* cap = &proc->capabilities.slots[i];
-    if (cap->type == CAP_TYPE_CHANNEL && cap->object != NULL) {
-      channel_endpoint_close((struct channel_endpoint*)cap->object);
-    } else if (cap->type == CAP_TYPE_DMA_BUFFER) {
+    if (cap->type == CAP_TYPE_DMA_BUFFER) {
       dma_free_coherent((struct dma_buffer*)cap->object);
     } else {
       cap_release(cap);

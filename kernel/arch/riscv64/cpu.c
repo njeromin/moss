@@ -217,3 +217,12 @@ void arch_cpu_idle(void) {
   // Pending enabled interrupts wake WFI even with global SIE clear.
   __asm__ volatile("wfi\ncsrsi sstatus, 2\nnop\ncsrci sstatus, 2" ::: "memory");
 }
+
+_Noreturn void arch_cpu_run_on_stack(uintptr_t stack_top, void (*entry)(void)) {
+  // Clearing s0 and ra ends stack traces here.
+  __asm__ volatile("mv sp, %0\nli s0, 0\nli ra, 0\njr %1"
+                   :
+                   : "r"(stack_top), "r"(entry)
+                   : "memory");
+  __builtin_unreachable();
+}

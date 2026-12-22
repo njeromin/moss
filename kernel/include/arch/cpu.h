@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <asm/cpu.h>
@@ -32,3 +34,6 @@ bool arch_interrupts_enabled(void);
 
 // Enter low-power idle state until an interrupt occurs.
 void arch_cpu_idle(void);
+
+// Abandon the current stack and run entry, which must not return, on another.
+_Noreturn void arch_cpu_run_on_stack(uintptr_t stack_top, void (*entry)(void));

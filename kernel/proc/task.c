@@ -93,7 +93,7 @@ struct task* task_create(struct process* proc, uintptr_t entry_point,
       (struct trap_frame*)(kstack_top - sizeof(struct trap_frame));
   arch_user_context_init(task->trap_frame, entry_point, user_stack_top, arg0);
 
-  task->state = TASK_STATE_READY;
+  task->state = TASK_STATE_NEW;
   task->priority = TASK_DEFAULT_PRIORITY;
   task->time_slice_remaining = TASK_DEFAULT_TIME_SLICE;
   task->assigned_cpu = 0;

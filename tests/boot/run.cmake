@@ -3,24 +3,28 @@
 # timeout. Run after building with:
 #   cmake -DBUILD_DIR=build/riscv64-debug -P tests/boot/run.cmake
 find_program(QEMU NAMES qemu-system-riscv64 REQUIRED)
-execute_process(
-    COMMAND "${QEMU}" -machine virt,iommu-sys=on
-        -device iommu-testdev,addr=01.0
-        -cpu rv64,ssdbltrp=true,smdbltrp=true,zicfilp=true
-        -m 1G -smp 2 -bios default -kernel "${BUILD_DIR}/kernel.elf"
-        -initrd "${BUILD_DIR}/initramfs.cpio" -nographic
-    OUTPUT_VARIABLE output ERROR_VARIABLE errors
-    TIMEOUT 8)
-foreach(expected
-        "initd: self test passed"
-        "initd: DMA lifetime test passed"
-        "initd: DMA device test passed"
-        "pcid: 00:00[.]0 1b36:0008 class 060000"
-        "pcid: 00:01[.]0 1b36:0005 class 00ff00"
-        "pcid: 00:01[.]0 bar 0 at 0x40000000, 4 KiB"
-        "pcid: found 2 functions")
-    if(NOT output MATCHES "${expected}")
-        message(FATAL_ERROR "Missing \"${expected}\":\n${output}\n${errors}")
-    endif()
+# One CPU keeps every timeout on the same list; two make threads run in parallel.
+foreach(cpu_count IN ITEMS 1 2)
+    execute_process(
+        COMMAND "${QEMU}" -machine virt,iommu-sys=on
+            -device iommu-testdev,addr=01.0
+            -cpu rv64,ssdbltrp=true,smdbltrp=true,zicfilp=true
+            -m 1G -smp ${cpu_count} -bios default -kernel "${BUILD_DIR}/kernel.elf"
+            -initrd "${BUILD_DIR}/initramfs.cpio" -nographic
+        OUTPUT_VARIABLE output ERROR_VARIABLE errors
+        TIMEOUT 8)
+    foreach(expected
+            "initd: self test passed"
+            "initd: IPC test passed"
+            "initd: DMA lifetime test passed"
+            "initd: DMA device test passed"
+            "pcid: 00:00[.]0 1b36:0008 class 060000"
+            "pcid: 00:01[.]0 1b36:0005 class 00ff00"
+            "pcid: 00:01[.]0 bar 0 at 0x40000000, 4 KiB"
+            "pcid: found 2 functions")
+        if(NOT output MATCHES "${expected}")
+            message(FATAL_ERROR "Missing \"${expected}\" with ${cpu_count} CPUs:\n${output}\n${errors}")
+        endif()
+    endforeach()
 endforeach()
 message(STATUS "Boot test passed")

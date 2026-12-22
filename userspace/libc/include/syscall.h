@@ -311,6 +311,38 @@ static inline int sys_channel_read(uint32_t channel_slot, void* data_out,
   return (int)res;
 }
 
+static inline int sys_channel_bind(uint32_t channel_slot, uint32_t signals,
+                                   uint32_t notification_slot, uint64_t bits) {
+  return (int)_syscall4(SYSCALL_CHANNEL_BIND, (long)channel_slot, (long)signals,
+                        (long)notification_slot, (long)bits, NULL);
+}
+
+static inline int sys_notification_create(uint32_t out_slot,
+                                          uint32_t* assigned_slot) {
+  long r1 = 0;
+  long res = _syscall2(SYSCALL_NOTIFICATION_CREATE, (long)out_slot, 0, &r1);
+  if (res == SYS_OK && assigned_slot != NULL) {
+    *assigned_slot = (uint32_t)r1;
+  }
+  return (int)res;
+}
+
+static inline int sys_notification_signal(uint32_t slot, uint64_t bits) {
+  return (int)_syscall2(SYSCALL_NOTIFICATION_SIGNAL, (long)slot, (long)bits,
+                        NULL);
+}
+
+static inline int sys_notification_wait(uint32_t slot, uint64_t timeout_ns,
+                                        uint64_t* bits) {
+  long r1 = 0;
+  long res = _syscall2(SYSCALL_NOTIFICATION_WAIT, (long)slot, (long)timeout_ns,
+                       &r1);
+  if (bits != NULL) {
+    *bits = (uint64_t)r1;
+  }
+  return (int)res;
+}
+
 static inline int sys_object_wait_one(uint32_t obj_slot, uint32_t signals,
                                       uint64_t timeout_ns,
                                       uint32_t* observed_signals) {

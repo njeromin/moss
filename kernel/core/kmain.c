@@ -20,6 +20,7 @@
 #include <sched/sched.h>
 #include <smp/smp.h>
 #include "ipc/channel.h"
+#include "ipc/notification.h"
 
 #define _CONSOLE_LOG_SUBJECT "kmain"
 
@@ -120,7 +121,9 @@ void kmain(struct entry_info entry_info) {
   smp_init(&entry_info.device_discovery, entry_info.boot_cpu_hardware_id);
 
   init_proc_system();
-  init_channels();
+  if (init_channels() != 0 || init_notifications() != 0) {
+    kpanic("Failed to initialise IPC.\n");
+  }
 
   sched_init();
 

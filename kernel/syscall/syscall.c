@@ -11,6 +11,7 @@
 #include <core/console.h>
 #include <dma/dma.h>
 #include <ipc/channel.h>
+#include <ipc/notification.h>
 #include <memory/memory_range.h>
 #include <memory/pmm.h>
 #include <memory/vmm.h>
@@ -756,6 +757,14 @@ void syscall_handler(size_t syscall_num,
         }
         struct task* target_task = (struct task*)cap_task.object;
 
+        // Scheduling a task twice would run it on two CPUs at once.
+        enum task_state expected = TASK_STATE_NEW;
+        if (!__atomic_compare_exchange_n(&target_task->state, &expected,
+                                         TASK_STATE_READY, false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+          break;
+        }
         if (priority > 0) {
           target_task->priority = priority;
         }
@@ -827,8 +836,8 @@ void syscall_handler(size_t syscall_num,
         cap_ptr_t assigned_a = 0;
         int ins_a = cap_table_insert(cnode, out_slot_a, &cap0, &assigned_a);
         if (ins_a != SYS_OK) {
-          channel_endpoint_close(ep0);
-          channel_endpoint_close(ep1);
+          channel_endpoint_release(ep0);
+          channel_endpoint_release(ep1);
           *ret0 = (trap_register_t)ins_a;
           break;
         }
@@ -836,9 +845,12 @@ void syscall_handler(size_t syscall_num,
         cap_ptr_t assigned_b = 0;
         int ins_b = cap_table_insert(cnode, out_slot_b, &cap1, &assigned_b);
         if (ins_b != SYS_OK) {
-          cap_table_delete(cnode, assigned_a);
-          channel_endpoint_close(ep0);
-          channel_endpoint_close(ep1);
+          // Another thread may already have taken the first capability.
+          if (cap_table_take(cnode, assigned_a, CAP_TYPE_CHANNEL, 0, &cap0) ==
+              SYS_OK) {
+            cap_release(&cap0);
+          }
+          channel_endpoint_release(ep1);
           *ret0 = (trap_register_t)ins_b;
           break;
         }
@@ -887,7 +899,7 @@ void syscall_handler(size_t syscall_num,
         }
 
         struct capability cap_channel;
-        int lookup_res = cap_table_lookup(cnode, channel_slot, CAP_TYPE_CHANNEL,
+        int lookup_res = cap_table_acquire(cnode, channel_slot, CAP_TYPE_CHANNEL,
                                           CAP_RIGHT_WRITE, &cap_channel);
         if (lookup_res != SYS_OK) {
           *ret0 = (trap_register_t)lookup_res;
@@ -921,6 +933,7 @@ void syscall_handler(size_t syscall_num,
         if (result != SYS_OK) {
           restore_caps(cnode, slots, transferred, taken);
         }
+        cap_release(&cap_channel);
         *ret0 = (trap_register_t)result;
         break;
       }
@@ -955,7 +968,7 @@ void syscall_handler(size_t syscall_num,
         }
 
         struct capability cap_channel;
-        int lookup_res = cap_table_lookup(cnode, channel_slot, CAP_TYPE_CHANNEL,
+        int lookup_res = cap_table_acquire(cnode, channel_slot, CAP_TYPE_CHANNEL,
                                           CAP_RIGHT_READ, &cap_channel);
         if (lookup_res != SYS_OK) {
           *ret0 = (trap_register_t)lookup_res;
@@ -972,6 +985,7 @@ void syscall_handler(size_t syscall_num,
         int read_res = channel_read(ep, (void*)user_buf, max_buf_len,
                                     &actual_len, received_caps, max_caps,
                                     &actual_caps);
+        cap_release(&cap_channel);
         if (read_res != SYS_OK) {
           *ret0 = (trap_register_t)read_res;
           if (ret1 != NULL) {
@@ -1015,7 +1029,7 @@ void syscall_handler(size_t syscall_num,
 
         struct capability cap;
         int lookup_res =
-            cap_table_lookup(cnode, obj_slot, CAP_TYPE_CHANNEL,
+            cap_table_acquire(cnode, obj_slot, CAP_TYPE_CHANNEL,
                              CAP_RIGHT_READ, &cap);
         if (lookup_res != SYS_OK) {
           *ret0 = (trap_register_t)lookup_res;
@@ -1026,9 +1040,109 @@ void syscall_handler(size_t syscall_num,
         uint32_t observed = 0;
         int wait_res =
             channel_wait_one(ep, signals, timeout_ns, &observed);
+        cap_release(&cap);
         *ret0 = (trap_register_t)wait_res;
         if (ret1 != NULL) {
           *ret1 = (trap_register_t)observed;
+        }
+        break;
+      }
+
+    case SYSCALL_CHANNEL_BIND:
+      {
+        uint32_t signals = (uint32_t)args[1];
+        cap_ptr_t notification_slot = (cap_ptr_t)args[2];
+        uint64_t bits = (uint64_t)args[3];
+        bool unbind = notification_slot == CAP_SLOT_NULL;
+        if (!unbind && (signals == 0 || bits == 0)) {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+          break;
+        }
+
+        struct capability cap_channel;
+        int result = cap_table_acquire(cnode, (cap_ptr_t)args[0],
+                                       CAP_TYPE_CHANNEL, CAP_RIGHT_READ,
+                                       &cap_channel);
+        if (result != SYS_OK) {
+          *ret0 = (trap_register_t)result;
+          break;
+        }
+        if (unbind) {
+          channel_bind(cap_channel.object, 0, NULL, 0);
+        } else {
+          struct capability cap;
+          result = cap_table_acquire(cnode, notification_slot,
+                                     CAP_TYPE_NOTIFICATION, CAP_RIGHT_WRITE,
+                                     &cap);
+          if (result == SYS_OK) {
+            channel_bind(cap_channel.object, signals, cap.object, bits);
+            cap_release(&cap);
+          }
+        }
+        cap_release(&cap_channel);
+        *ret0 = (trap_register_t)result;
+        break;
+      }
+
+    case SYSCALL_NOTIFICATION_CREATE:
+      {
+        struct notification* notification;
+        int result = cnode == NULL ? SYS_ERR_INVALID_ARG
+                                   : notification_create(&notification);
+        if (result != SYS_OK) {
+          *ret0 = (trap_register_t)result;
+          break;
+        }
+        struct capability cap = {
+            .type = CAP_TYPE_NOTIFICATION,
+            .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_GRANT,
+            .object = notification,
+        };
+        cap_ptr_t assigned_slot = 0;
+        result =
+            cap_table_insert(cnode, (cap_ptr_t)args[0], &cap, &assigned_slot);
+        if (result != SYS_OK) {
+          cap_release(&cap);
+        }
+        *ret0 = (trap_register_t)result;
+        if (ret1 != NULL) {
+          *ret1 = (trap_register_t)assigned_slot;
+        }
+        break;
+      }
+
+    case SYSCALL_NOTIFICATION_SIGNAL:
+      {
+        uint64_t bits = (uint64_t)args[1];
+        struct capability cap;
+        int result = bits == 0
+                         ? SYS_ERR_INVALID_ARG
+                         : cap_table_acquire(cnode, (cap_ptr_t)args[0],
+                                             CAP_TYPE_NOTIFICATION,
+                                             CAP_RIGHT_WRITE, &cap);
+        if (result == SYS_OK) {
+          notification_signal(cap.object, bits);
+          cap_release(&cap);
+        }
+        *ret0 = (trap_register_t)result;
+        break;
+      }
+
+    case SYSCALL_NOTIFICATION_WAIT:
+      {
+        struct capability cap;
+        int result =
+            cap_table_acquire(cnode, (cap_ptr_t)args[0], CAP_TYPE_NOTIFICATION,
+                              CAP_RIGHT_READ, &cap);
+        uint64_t bits = 0;
+        if (result == SYS_OK) {
+          // Does not return here if it blocks.
+          result = notification_wait(cap.object, (uint64_t)args[1], &bits);
+          cap_release(&cap);
+        }
+        *ret0 = (trap_register_t)result;
+        if (ret1 != NULL) {
+          *ret1 = (trap_register_t)bits;
         }
         break;
       }
@@ -1133,9 +1247,7 @@ void syscall_handler(size_t syscall_num,
         // Deleting an empty slot succeeds.
         int result = SYS_OK;
         if (cap_table_take(cnode, slot, CAP_TYPE_NONE, 0, &cap) == SYS_OK) {
-          if (cap.type == CAP_TYPE_CHANNEL) {
-            channel_endpoint_close((struct channel_endpoint*)cap.object);
-          } else if (cap.type == CAP_TYPE_DMA_BUFFER) {
+          if (cap.type == CAP_TYPE_DMA_BUFFER) {
             result = free_dma_buffer(caller_proc, slot, &cap);
           } else {
             cap_release(&cap);

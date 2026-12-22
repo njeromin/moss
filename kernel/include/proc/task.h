@@ -5,6 +5,7 @@
 #include <proc/capabilities.h>
 #include <proc/cpu_set.h>
 #include <proc/process.h>
+#include <sched/wait.h>
 
 #define TASK_DEFAULT_PRIORITY 10
 #define TASK_DEFAULT_TIME_SLICE 10
@@ -13,6 +14,7 @@
 #define USER_STACK_TOP 0x0000003fffff0000ULL
 
 enum task_state {
+  TASK_STATE_NEW,
   TASK_STATE_READY,
   TASK_STATE_RUNNING,
   TASK_STATE_BLOCKED_IPC,
@@ -31,6 +33,7 @@ struct task {
   uint32_t time_slice_remaining;
   size_t assigned_cpu;
   struct cpu_set* cpu_affinity;
+  struct task_wait wait;
 
   // User stack address and size for cleanup.
   virt_addr_t user_stack_base;

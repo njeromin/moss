@@ -48,6 +48,10 @@
 #define SYSCALL_CHANNEL_READ 0x32
 #define SYSCALL_CHANNEL_CALL 0x33
 #define SYSCALL_OBJECT_WAIT_ONE 0x34
+// Set bits in a notification whenever a channel raises one of the given signals,
+// or at once if one is already active. Replaces the endpoint's previous binding.
+// CAP_SLOT_NULL as the notification only removes it.
+#define SYSCALL_CHANNEL_BIND 0x35
 
 #define CHANNEL_MAX_MESSAGE_BYTES 4096
 #define CHANNEL_MAX_MESSAGE_CAPS 8
@@ -71,6 +75,15 @@
 // with SYS_ERR_UNSUPPORTED unless an IOMMU confines the device to memory mapped
 // for it, and with SYS_ERR_BUSY if the function already has a context.
 #define SYSCALL_DMA_CONTEXT_CREATE 0x53
+
+// Notification Syscalls
+#define SYSCALL_NOTIFICATION_CREATE 0x60
+#define SYSCALL_NOTIFICATION_SIGNAL 0x61
+// Sleep until any bit is set, then return and clear them all.
+#define SYSCALL_NOTIFICATION_WAIT 0x62
+
+// Timeouts are in nanoseconds. Zero never blocks.
+#define TIMEOUT_FOREVER UINT64_MAX
 
 // Syscall Error Codes
 enum syscall_error {

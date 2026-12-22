@@ -3,6 +3,8 @@
 #include <common/memory.h>
 #include <common/syscall.h>
 #include <dma/dma.h>
+#include <ipc/channel.h>
+#include <ipc/notification.h>
 
 void cap_table_init(struct capability_table* table) {
   if (table == NULL) {
@@ -13,6 +15,16 @@ void cap_table_init(struct capability_table* table) {
   table->ref_count = 1;
   table->capacity = CAP_TABLE_INITIAL_CAPACITY;
   memory_set(table->slots, 0, sizeof(table->slots));
+}
+
+static void cap_retain(const struct capability* cap) {
+  if (cap->type == CAP_TYPE_CHANNEL) {
+    channel_endpoint_retain(cap->object);
+  } else if (cap->type == CAP_TYPE_NOTIFICATION) {
+    notification_retain(cap->object);
+  } else if (cap->type == CAP_TYPE_DMA_CONTEXT) {
+    dma_ctx_retain(cap->object);
+  }
 }
 
 enum access {
@@ -41,8 +53,8 @@ static int access_slot(struct capability_table* table, cap_ptr_t slot,
     result = SYS_ERR_RIGHTS;
   } else {
     *out_cap = *entry;
-    if (access == ACCESS_ACQUIRE && entry->type == CAP_TYPE_DMA_CONTEXT) {
-      dma_ctx_retain(entry->object);
+    if (access == ACCESS_ACQUIRE) {
+      cap_retain(entry);
     } else if (access == ACCESS_TAKE) {
       *entry = (struct capability){0};
     }
@@ -73,7 +85,11 @@ int cap_table_take(struct capability_table* table, cap_ptr_t slot,
 }
 
 void cap_release(const struct capability* cap) {
-  if (cap->type == CAP_TYPE_DMA_CONTEXT) {
+  if (cap->type == CAP_TYPE_CHANNEL) {
+    channel_endpoint_release(cap->object);
+  } else if (cap->type == CAP_TYPE_NOTIFICATION) {
+    notification_release(cap->object);
+  } else if (cap->type == CAP_TYPE_DMA_CONTEXT) {
     dma_ctx_release(cap->object);
   }
 }

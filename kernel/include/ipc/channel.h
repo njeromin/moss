@@ -5,12 +5,14 @@
 #include <stdint.h>
 #include <common/syscall.h>
 #include <sync/spinlock.h>
+#include <ipc/notification.h>
 #include <proc/capabilities.h>
+#include <sched/wait.h>
 
 #define CHANNEL_MAX_QUEUE_DEPTH 64
 #define CHANNEL_INLINE_MESSAGE_BYTES 256
 
-struct task;
+struct channel;
 
 struct channel_message {
   struct channel_message* next;
@@ -21,28 +23,40 @@ struct channel_message {
   uint8_t* data;
 };
 
-struct channel_waiter {
-  struct task* task;
-  uint32_t interested_signals;
-  struct channel_waiter* next;
-};
-
 struct channel_endpoint {
-  struct spinlock lock;
-  struct channel_endpoint* peer;
+  struct channel* channel;
+  // Capabilities to this end. It closes when there are none left.
+  size_t references;
   uint32_t signals;
+  // Received messages.
   size_t message_count;
   struct channel_message* msg_head;
   struct channel_message* msg_tail;
-  struct channel_waiter* waiters_head;
+  struct wait_queue waiters;
+  // Told about bound_signals by setting bound_bits. NULL if not bound.
+  struct notification* notification;
+  uint32_t bound_signals;
+  uint64_t bound_bits;
+};
+
+// Both ends share a lock and are freed together, so either end may be used
+// whenever the other is open.
+struct channel {
+  struct spinlock lock;
+  struct channel_endpoint ends[2];
 };
 
 // Subsystem initialisation
 int init_channels(void);
 
-// Create an interconnected endpoint pair
+// Create an interconnected endpoint pair. The caller owns a reference to each.
 int channel_create_pair(struct channel_endpoint** out_ep0,
                         struct channel_endpoint** out_ep1);
+
+void channel_endpoint_retain(struct channel_endpoint* ep);
+// Dropping the last reference closes the endpoint: it signals SIGNAL_PEER_CLOSED
+// to its peer and discards unread messages.
+void channel_endpoint_release(struct channel_endpoint* ep);
 
 // Write message and transfer capabilities to peer. The capabilities still belong
 // to the caller if this fails.
@@ -56,9 +70,14 @@ int channel_read(struct channel_endpoint* ep, void* user_buf,
                  struct capability* out_caps, size_t max_caps,
                  size_t* out_actual_caps);
 
-// Destroy or close an endpoint (signals peer with SIGNAL_PEER_CLOSED)
-void channel_endpoint_close(struct channel_endpoint* ep);
-
-// Wait for signals on an endpoint
+// Wait for signals on an endpoint. If it returns, the caller still owns its
+// reference. If it blocks instead, it drops the reference and the system call
+// returns when the task is woken.
 int channel_wait_one(struct channel_endpoint* ep, uint32_t interested_signals,
                      uint64_t timeout_ns, uint32_t* out_observed_signals);
+
+// Set bits in a notification each time one of these signals is raised, and now if
+// one is already active. Replaces any previous binding; a NULL notification only
+// removes it. Takes its own reference to the notification.
+void channel_bind(struct channel_endpoint* ep, uint32_t signals,
+                  struct notification* notification, uint64_t bits);

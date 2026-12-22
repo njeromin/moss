@@ -11,6 +11,10 @@ void arch_user_context_init(struct trap_frame* tf, uintptr_t entry_point,
 // Set or update the thread pointer / TLS base in the given trap frame.
 void arch_user_context_set_tls(struct trap_frame* tf, uintptr_t tls_base);
 
+// Set the two values which a blocked task's system call returns.
+void arch_user_context_set_results(struct trap_frame* tf, uintptr_t result,
+                                   uintptr_t value);
+
 // Enter user mode by restoring the supplied trap frame on the current CPU.
 // tf must reside at the top of the current thread's kernel stack.
 // This function never returns.
