@@ -58,7 +58,9 @@ int cap_table_insert(struct capability_table* table, cap_ptr_t slot,
 // Delete capability in a slot.
 int cap_table_delete(struct capability_table* table, cap_ptr_t slot);
 
-// Copy capability from src to dest table.
+// Copy capability from src to dest table. A nonzero badge replaces the original
+// for channels only; other types use the badge for kernel data, such as the
+// size of a frame, so changing it is rejected.
 int cap_table_copy(struct capability_table* src_table, cap_ptr_t src_slot,
                    struct capability_table* dest_table, cap_ptr_t dest_slot,
                    uint8_t rights_mask, uint64_t badge,

@@ -316,6 +316,24 @@ static int memory_map_dtb(const void* dtb, struct memory_map* memory_map) {
     return ARCH_MEMORY_MAP_NO_SPACE;
   }
 
+  // Boot loaders describe the initramfs in /chosen without reserving it.
+  if (fdt_first_child(dtb, &root, &child) == 0) {
+    do {
+      uint64_t start;
+      uint64_t end;
+      if (fdt_node_name_is(dtb, &child, "chosen") &&
+          fdt_property_u64(dtb, &child, "linux,initrd-start", &start) == 0 &&
+          fdt_property_u64(dtb, &child, "linux,initrd-end", &end) == 0 &&
+          end > start &&
+          add_reserved(memory_map, (struct memory_region){
+                                       .offset = start,
+                                       .size = end - start,
+                                       .flags = MEMORY_REGION_RESERVED}) != 0) {
+        return ARCH_MEMORY_MAP_NO_SPACE;
+      }
+    } while (fdt_next_sibling(dtb, &child, &child) == 0);
+  }
+
   // The validated FDT reservation block is separate from /reserved-memory.
   const unsigned char* entry = blob + be32toh(blob + 16);
   for (;; entry += 16) {

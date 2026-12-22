@@ -129,6 +129,9 @@ int cap_table_copy(struct capability_table* src_table, cap_ptr_t src_slot,
     new_cap.rights &= rights_mask;
   }
   if (badge != 0) {
+    if (src_cap.type != CAP_TYPE_CHANNEL) {
+      return SYS_ERR_INVALID_ARG;
+    }
     new_cap.badge = badge;
   }
 
