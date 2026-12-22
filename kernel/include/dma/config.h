@@ -3,6 +3,14 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <dma/direct.h>
+#include <iommu/iommu.h>
+
+// Device addresses which an IOMMU context must not allocate, such as PCI bridge
+// windows and interrupt doorbells.
+struct dma_reserved_range {
+  dma_addr_t start;
+  size_t size;
+};
 
 // Filled by trusted platform setup, not by a user driver.
 struct dma_device_config {
@@ -10,7 +18,13 @@ struct dma_device_config {
   dma_addr_t address_mask;
   // True when the device participates in CPU cache coherence.
   bool coherent;
-  // Physical-to-device address windows used when no IOMMU is attached.
+  // The device's IOMMU connection, or NULL when it accesses memory directly.
+  // A device behind an IOMMU must never be described as direct.
+  const struct iommu_endpoint* iommu;
+  // Direct contexts only: physical-to-device address windows.
   const struct dma_range* ranges;
   size_t range_count;
+  // IOMMU contexts only; may be empty.
+  const struct dma_reserved_range* reserved;
+  size_t reserved_count;
 };

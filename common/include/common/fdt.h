@@ -67,6 +67,10 @@ int fdt_property_string(const void *blob, const struct fdt_node *node,
 int fdt_property_string_is(const void *blob, const struct fdt_node *node,
                            const char *property, const char *expected);
 
+// Whether the node's compatible list contains the given string.
+int fdt_is_compatible(const void *blob, const struct fdt_node *node,
+                      const char *compatible);
+
 int fdt_property_u32(const void *blob, const struct fdt_node *node,
                      const char *name, uint32_t *value);
 int fdt_property_u64(const void *blob, const struct fdt_node *node,

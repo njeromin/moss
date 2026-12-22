@@ -1,20 +1,34 @@
 #include <dma/config.h>
 
 #include <arch/memory/layout.h>
+#include <common/memory.h>
 #include <memory/kmem_cache.h>
 #include <memory/pmm.h>
 #include <memory/vmm.h>
 #include <sync/spinlock.h>
+#include <iommu/iommu.h>
+#include "iova.h"
 
 struct dma_ctx {
   dma_addr_t address_mask;
-  struct dma_range* ranges;
-  uintptr_t ranges_phys;
-  size_t range_count;
-  size_t range_frames;
-  size_t live_objects;
   bool coherent;
+
+  // Direct contexts, where domain is NULL.
+  struct dma_range* ranges;
+  size_t range_count;
+
+  // IOMMU contexts.
+  struct iommu_domain* domain;
+  uint32_t endpoint_id;
+  struct iova_space iova;
+
+  // Backing for ranges or reserved IOVA nodes; no frames when neither exists.
+  uintptr_t table_phys;
+  size_t table_frames;
+
+  // Protects live_objects and iova.
   struct spinlock lock;
+  size_t live_objects;
 };
 
 struct dma_buffer {
@@ -24,12 +38,14 @@ struct dma_buffer {
   uintptr_t phys;
   size_t size;
   size_t frames;
+  struct iova_range iova;
 };
 
 struct dma_mapping {
   struct dma_ctx* ctx;
   dma_addr_t device_addr;
   size_t size;
+  struct iova_range iova;
 };
 
 static struct spinlock cache_init_lock = SPINLOCK_INIT;
@@ -113,6 +129,142 @@ static bool direct_address(const struct dma_ctx* ctx, uintptr_t phys,
   return false;
 }
 
+static enum dma_result from_iommu_result(enum iommu_result result) {
+  switch (result) {
+    case IOMMU_OK:
+      return DMA_OK;
+    case IOMMU_ERROR_INVALID_INPUT:
+      return DMA_ERROR_INVALID_INPUT;
+    case IOMMU_ERROR_NO_MEMORY:
+      return DMA_ERROR_NO_MEMORY;
+    case IOMMU_ERROR_UNSUPPORTED:
+      return DMA_ERROR_UNSUPPORTED;
+    case IOMMU_ERROR_BUSY:
+      return DMA_ERROR_BUSY;
+    default:
+      return DMA_ERROR_INTERNAL;
+  }
+}
+
+// Reserve device addresses and count the owning object as live.
+static enum dma_result ctx_alloc_iova(struct dma_ctx* ctx, size_t size,
+                                      size_t alignment,
+                                      struct iova_range* range) {
+  if (alignment > ctx->iova.last || size - 1 > ctx->iova.last - alignment) {
+    return DMA_ERROR_NOT_ADDRESSABLE;
+  }
+  bool irq = spin_lock_irqsave(&ctx->lock);
+  bool allocated = iova_alloc(&ctx->iova, size, alignment, range);
+  if (allocated) {
+    ++ctx->live_objects;
+  }
+  spin_unlock_irqrestore(&ctx->lock, irq);
+  return allocated ? DMA_OK : DMA_ERROR_NO_MEMORY;
+}
+
+static void ctx_release_iova(struct dma_ctx* ctx, struct iova_range* range) {
+  bool irq = spin_lock_irqsave(&ctx->lock);
+  iova_release(&ctx->iova, range);
+  spin_unlock_irqrestore(&ctx->lock, irq);
+}
+
+static enum dma_result unmap_iova(struct dma_ctx* ctx,
+                                  const struct iova_range* range) {
+  size_t size = (size_t)(range->last - range->start) + 1;
+  return from_iommu_result(iommu_unmap(ctx->domain, range->start, size));
+}
+
+static enum dma_result ctx_alloc_table(struct dma_ctx* ctx, size_t count,
+                                       size_t item_size) {
+  if (count > (SIZE_MAX - (PMM_FRAME_SIZE - 1)) / item_size) {
+    return DMA_ERROR_INVALID_INPUT;
+  }
+  size_t frames = (count * item_size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
+  if (frames != 0 && pmm_alloc(frames, &ctx->table_phys) != PMM_OK) {
+    return DMA_ERROR_NO_MEMORY;
+  }
+  ctx->table_frames = frames;
+  return DMA_OK;
+}
+
+static enum dma_result ctx_free_table(struct dma_ctx* ctx) {
+  if (ctx->table_frames != 0) {
+    if (pmm_free(ctx->table_phys, ctx->table_frames) != PMM_OK) {
+      return DMA_ERROR_INTERNAL;
+    }
+    ctx->table_frames = 0;
+  }
+  return DMA_OK;
+}
+
+static enum dma_result init_direct(struct dma_ctx* ctx,
+                                   const struct dma_device_config* config) {
+  if (!ranges_valid(config->ranges, config->range_count)) {
+    return DMA_ERROR_INVALID_INPUT;
+  }
+  enum dma_result result =
+      ctx_alloc_table(ctx, config->range_count, sizeof(struct dma_range));
+  if (result != DMA_OK) {
+    return result;
+  }
+  ctx->ranges = (struct dma_range*)arch_phys_to_virt(ctx->table_phys);
+  ctx->range_count = config->range_count;
+  for (size_t i = 0; i < ctx->range_count; ++i) {
+    ctx->ranges[i] = config->ranges[i];
+  }
+  return DMA_OK;
+}
+
+static enum dma_result init_iommu(struct dma_ctx* ctx,
+                                  const struct dma_device_config* config) {
+  struct iommu* iommu = config->iommu->iommu;
+  // Allocations are made in whole frames, so the IOMMU must be able to map one.
+  if (iommu == NULL || iommu->page_size > PMM_FRAME_SIZE) {
+    return DMA_ERROR_UNSUPPORTED;
+  }
+  if (config->reserved_count != 0 && config->reserved == NULL) {
+    return DMA_ERROR_INVALID_INPUT;
+  }
+  for (size_t i = 0; i < config->reserved_count; ++i) {
+    const struct dma_reserved_range* reserved = &config->reserved[i];
+    if (reserved->size == 0 ||
+        reserved->size - 1 > UINT64_MAX - reserved->start) {
+      return DMA_ERROR_INVALID_INPUT;
+    }
+  }
+
+  enum dma_result result =
+      ctx_alloc_table(ctx, config->reserved_count, sizeof(struct iova_range));
+  if (result != DMA_OK) {
+    return result;
+  }
+  ctx->iova.last = iommu->iova_last < ctx->address_mask ? iommu->iova_last
+                                                        : ctx->address_mask;
+  for (size_t i = 0; i < config->reserved_count; ++i) {
+    struct iova_range* node =
+        (struct iova_range*)arch_phys_to_virt(ctx->table_phys) + i;
+    node->start = config->reserved[i].start;
+    node->last = node->start + (config->reserved[i].size - 1);
+    iova_reserve(&ctx->iova, node);
+  }
+
+  struct iommu_domain* domain;
+  enum iommu_result iommu_res = iommu_domain_create(iommu, &domain);
+  if (iommu_res == IOMMU_OK) {
+    iommu_res = iommu_attach(domain, config->iommu->id);
+    if (iommu_res != IOMMU_OK) {
+      iommu_domain_destroy(domain);
+    }
+  }
+  if (iommu_res != IOMMU_OK) {
+    ctx_free_table(ctx);
+    return from_iommu_result(iommu_res);
+  }
+  ctx->domain = domain;
+  ctx->endpoint_id = config->iommu->id;
+  return DMA_OK;
+}
+
 enum dma_result dma_ctx_create(const struct dma_device_config* config,
                                struct dma_ctx** out) {
   if (config == NULL || out == NULL || config->address_mask == 0 ||
@@ -120,9 +272,6 @@ enum dma_result dma_ctx_create(const struct dma_device_config* config,
     return DMA_ERROR_INVALID_INPUT;
   }
   *out = NULL;
-  if (!ranges_valid(config->ranges, config->range_count)) {
-    return DMA_ERROR_INVALID_INPUT;
-  }
   if (!init_caches()) {
     return DMA_ERROR_INTERNAL;
   }
@@ -131,26 +280,14 @@ enum dma_result dma_ctx_create(const struct dma_device_config* config,
   if (ctx == NULL) {
     return DMA_ERROR_NO_MEMORY;
   }
-  size_t bytes = config->range_count * sizeof(struct dma_range);
-  if (bytes > SIZE_MAX - (PMM_FRAME_SIZE - 1)) {
-    kmem_cache_free(&ctx_cache, ctx);
-    return DMA_ERROR_INVALID_INPUT;
-  }
-  size_t frames = (bytes + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-  uintptr_t phys;
-  if (pmm_alloc(frames, &phys) != PMM_OK) {
-    kmem_cache_free(&ctx_cache, ctx);
-    return DMA_ERROR_NO_MEMORY;
-  }
-  ctx->ranges = (struct dma_range*)arch_phys_to_virt(phys);
-  ctx->ranges_phys = phys;
-  ctx->range_count = config->range_count;
-  ctx->range_frames = frames;
   ctx->address_mask = config->address_mask;
   ctx->coherent = config->coherent;
   spinlock_init(&ctx->lock);
-  for (size_t i = 0; i < ctx->range_count; ++i) {
-    ctx->ranges[i] = config->ranges[i];
+  enum dma_result result = config->iommu != NULL ? init_iommu(ctx, config)
+                                                 : init_direct(ctx, config);
+  if (result != DMA_OK) {
+    kmem_cache_free(&ctx_cache, ctx);
+    return result;
   }
   *out = ctx;
   return DMA_OK;
@@ -166,11 +303,47 @@ enum dma_result dma_ctx_destroy(struct dma_ctx* ctx) {
   if (busy) {
     return DMA_ERROR_BUSY;
   }
-  if (pmm_free(ctx->ranges_phys, ctx->range_frames) != PMM_OK ||
-      kmem_cache_free(&ctx_cache, ctx) != 0) {
+  if (ctx->domain != NULL) {
+    enum iommu_result result = iommu_detach(ctx->domain, ctx->endpoint_id);
+    if (result != IOMMU_OK) {
+      return from_iommu_result(result);
+    }
+    iommu_domain_destroy(ctx->domain);
+    ctx->domain = NULL;
+  }
+  if (ctx_free_table(ctx) != DMA_OK || kmem_cache_free(&ctx_cache, ctx) != 0) {
     return DMA_ERROR_INTERNAL;
   }
   return DMA_OK;
+}
+
+static enum dma_result alloc_coherent_iommu(struct dma_ctx* ctx,
+                                            struct dma_buffer* buffer,
+                                            size_t alignment) {
+  // The syscall layer maps a buffer from one physical address, so keep it
+  // contiguous even though the IOMMU does not need it to be.
+  enum pmm_result pmm_res =
+      alignment == PMM_FRAME_SIZE
+          ? pmm_alloc(buffer->frames, &buffer->phys)
+          : pmm_alloc_in_range(buffer->frames, 0, UINTPTR_MAX, alignment,
+                               &buffer->phys);
+  if (pmm_res != PMM_OK) {
+    return DMA_ERROR_NO_MEMORY;
+  }
+  size_t bytes = buffer->frames * PMM_FRAME_SIZE;
+  enum dma_result result = ctx_alloc_iova(ctx, bytes, alignment, &buffer->iova);
+  if (result != DMA_OK) {
+    pmm_free(buffer->phys, buffer->frames);
+    return result;
+  }
+  buffer->ctx = ctx;
+  buffer->device_addr = buffer->iova.start;
+  buffer->cpu_addr = (void*)arch_phys_to_virt(buffer->phys);
+  memory_set(buffer->cpu_addr, 0, bytes);
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  return from_iommu_result(iommu_map(ctx->domain, buffer->iova.start,
+                                     buffer->phys, bytes,
+                                     IOMMU_READ | IOMMU_WRITE));
 }
 
 enum dma_result dma_alloc_coherent(struct dma_ctx* ctx, size_t size,
@@ -193,6 +366,22 @@ enum dma_result dma_alloc_coherent(struct dma_ctx* ctx, size_t size,
   struct dma_buffer* buffer = kmem_cache_zalloc(&buffer_cache);
   if (buffer == NULL) {
     return DMA_ERROR_NO_MEMORY;
+  }
+  buffer->size = size;
+  buffer->frames = frames;
+
+  if (ctx->domain != NULL) {
+    enum dma_result result = alloc_coherent_iommu(ctx, buffer, phys_alignment);
+    if (result == DMA_OK) {
+      *out = buffer;
+    } else if (buffer->ctx == NULL) {
+      kmem_cache_free(&buffer_cache, buffer);
+    } else if (dma_free_coherent(buffer) != DMA_OK) {
+      // Part of the buffer may still be mapped. Leak it, which also keeps the
+      // context alive, rather than let the device reach reused memory.
+      return DMA_ERROR_INTERNAL;
+    }
+    return result;
   }
 
   bool candidate_window = false;
@@ -227,8 +416,7 @@ enum dma_result dma_alloc_coherent(struct dma_ctx* ctx, size_t size,
     buffer->cpu_addr = (void*)arch_phys_to_virt(phys);
     buffer->device_addr = addr;
     buffer->phys = phys;
-    buffer->size = size;
-    buffer->frames = frames;
+    memory_set(buffer->cpu_addr, 0, frame_bytes);
     ctx_add_object(ctx);
     *out = buffer;
     return DMA_OK;
@@ -241,10 +429,20 @@ enum dma_result dma_free_coherent(struct dma_buffer* buffer) {
   if (buffer == NULL) {
     return DMA_ERROR_INVALID_INPUT;
   }
+  struct dma_ctx* ctx = buffer->ctx;
+  // The device must lose access before the frames can be reused.
+  if (ctx->domain != NULL) {
+    enum dma_result result = unmap_iova(ctx, &buffer->iova);
+    if (result != DMA_OK) {
+      return result;
+    }
+  }
   if (pmm_free(buffer->phys, buffer->frames) != PMM_OK) {
     return DMA_ERROR_INTERNAL;
   }
-  struct dma_ctx* ctx = buffer->ctx;
+  if (ctx->domain != NULL) {
+    ctx_release_iova(ctx, &buffer->iova);
+  }
   if (kmem_cache_free(&buffer_cache, buffer) != 0) {
     return DMA_ERROR_INTERNAL;
   }
@@ -299,6 +497,77 @@ static bool memory_contiguous(const struct dma_memory* memory,
   return true;
 }
 
+// Map each physically contiguous run into the mapping's IOVA range.
+static enum dma_result map_pages(struct dma_ctx* ctx, uintptr_t virt,
+                                 const struct iova_range* range,
+                                 unsigned permissions) {
+  struct vmm_space* space = vmm_get_kernel_space();
+  size_t size = (size_t)(range->last - range->start) + 1;
+  size_t done = 0;
+  while (done < size) {
+    uintptr_t phys;
+    if (vmm_translate(space, virt + done, &phys) != VMM_OK) {
+      return DMA_ERROR_NOT_ADDRESSABLE;
+    }
+    size_t run = PMM_FRAME_SIZE;
+    uintptr_t next;
+    while (run < size - done &&
+           vmm_translate(space, virt + done + run, &next) == VMM_OK &&
+           next == phys + run) {
+      run += PMM_FRAME_SIZE;
+    }
+    enum iommu_result result =
+        iommu_map(ctx->domain, range->start + done, phys, run, permissions);
+    if (result != IOMMU_OK) {
+      return from_iommu_result(result);
+    }
+    done += run;
+  }
+  return DMA_OK;
+}
+
+static enum dma_result map_iommu(struct dma_ctx* ctx,
+                                 const struct dma_memory* memory,
+                                 enum dma_direction direction,
+                                 struct dma_mapping** out) {
+  uintptr_t virt = (uintptr_t)memory->cpu_addr;
+  size_t offset = virt % PMM_FRAME_SIZE;
+  if (memory->size - 1 > UINTPTR_MAX - virt ||
+      memory->size > SIZE_MAX - offset - (PMM_FRAME_SIZE - 1)) {
+    return DMA_ERROR_NOT_ADDRESSABLE;
+  }
+  size_t bytes = align_up(offset + memory->size, PMM_FRAME_SIZE);
+  unsigned permissions = 0;
+  if (direction != DMA_FROM_DEVICE) {
+    permissions |= IOMMU_READ;
+  }
+  if (direction != DMA_TO_DEVICE) {
+    permissions |= IOMMU_WRITE;
+  }
+
+  struct dma_mapping* mapping = kmem_cache_zalloc(&mapping_cache);
+  if (mapping == NULL) {
+    return DMA_ERROR_NO_MEMORY;
+  }
+  enum dma_result result =
+      ctx_alloc_iova(ctx, bytes, PMM_FRAME_SIZE, &mapping->iova);
+  if (result != DMA_OK) {
+    kmem_cache_free(&mapping_cache, mapping);
+    return result;
+  }
+  mapping->ctx = ctx;
+  mapping->device_addr = mapping->iova.start + offset;
+  mapping->size = memory->size;
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  result = map_pages(ctx, virt - offset, &mapping->iova, permissions);
+  if (result != DMA_OK) {
+    // On failure the mapping is leaked so its device addresses stay unused.
+    return dma_unmap(mapping) == DMA_OK ? result : DMA_ERROR_INTERNAL;
+  }
+  *out = mapping;
+  return DMA_OK;
+}
+
 enum dma_result dma_map(struct dma_ctx* ctx, const struct dma_memory* memory,
                         enum dma_direction direction,
                         struct dma_mapping** out) {
@@ -311,6 +580,9 @@ enum dma_result dma_map(struct dma_ctx* ctx, const struct dma_memory* memory,
   *out = NULL;
   if (!ctx->coherent) {
     return DMA_ERROR_UNSUPPORTED;
+  }
+  if (ctx->domain != NULL) {
+    return map_iommu(ctx, memory, direction, out);
   }
   uintptr_t phys;
   if (!memory_contiguous(memory, &phys)) {
@@ -339,6 +611,13 @@ enum dma_result dma_unmap(struct dma_mapping* mapping) {
   }
   __atomic_thread_fence(__ATOMIC_SEQ_CST);
   struct dma_ctx* ctx = mapping->ctx;
+  if (ctx->domain != NULL) {
+    enum dma_result result = unmap_iova(ctx, &mapping->iova);
+    if (result != DMA_OK) {
+      return result;
+    }
+    ctx_release_iova(ctx, &mapping->iova);
+  }
   if (kmem_cache_free(&mapping_cache, mapping) != 0) {
     return DMA_ERROR_INTERNAL;
   }

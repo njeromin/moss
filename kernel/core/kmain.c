@@ -9,6 +9,7 @@
 #include <memory/pmm.h>
 #include <memory/vmm.h>
 #include <initramfs/initramfs.h>
+#include <iommu/init.h>
 #include <proc/capabilities.h>
 #include <proc/elf_loader.h>
 #include <proc/init.h>
@@ -78,6 +79,8 @@ void kmain(struct entry_info entry_info) {
   console_log(_CONSOLE_LOG_SUBJECT, "Entered kmain.\n");
 
   init_virtual_memory(entry_info.device_discovery);
+
+  iommu_init(&entry_info.device_discovery);
 
   initramfs_load(&entry_info.device_discovery);
 

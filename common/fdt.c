@@ -401,6 +401,35 @@ int fdt_property_string_is(const void* blob, const struct fdt_node* node,
   return 1;
 }
 
+int fdt_is_compatible(const void* blob, const struct fdt_node* node,
+                      const char* compatible) {
+  const void* data;
+  size_t size;
+  if (compatible == 0 ||
+      fdt_get_property(blob, node, "compatible", &data, &size) != 0) {
+    return 0;
+  }
+  const char* strings = data;
+  size_t expected = string_length(compatible);
+  size_t start = 0;
+  for (size_t i = 0; i < size; ++i) {
+    if (strings[i] != '\0') {
+      continue;
+    }
+    if (i - start == expected) {
+      size_t match = 0;
+      while (match < expected && strings[start + match] == compatible[match]) {
+        ++match;
+      }
+      if (match == expected) {
+        return 1;
+      }
+    }
+    start = i + 1;
+  }
+  return 0;
+}
+
 int fdt_property_u32(const void* blob, const struct fdt_node* node,
                      const char* name, uint32_t* value) {
   const void* data;

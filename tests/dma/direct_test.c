@@ -1,80 +1,14 @@
 /* Run from the repository root:
  cc -std=c11 -Wall -Wextra -Werror -Ikernel/include -Icommon/include \
  -Itests/dma/include tests/dma/direct_test.c kernel/dma/dma.c \
+ kernel/dma/iova.c kernel/iommu/iommu.c \
  kernel/memory/pmm.c kernel/memory/kmem_cache.c \
  common/memory.c -o /tmp/dma_direct_test && /tmp/dma_direct_test
  */
 #include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <memory/boot_alloc.h>
-#include <memory/memory_map.h>
-#include <memory/pmm.h>
-#include <memory/vmm.h>
 #include <dma/config.h>
 #include <dma/dma.h>
-
-static _Alignas(8192) unsigned char ram[4096 * 64];
-static _Alignas(4096) unsigned char metadata[4096];
-static size_t metadata_used;
-static struct memory_region available = {.offset = (uintptr_t)ram,
-                                         .size = sizeof(ram)};
-static struct memory_map memory_map = {.available = &available,
-                                       .available_count = 1,
-                                       .available_capacity = 1};
-static struct vmm_space kernel_space = {.root_phys = 1};
-static uintptr_t gap_page;
-static bool interrupts_enabled = true;
-
-const struct memory_map* memory_map_get(void) {
-  return &memory_map;
-}
-
-void* boot_alloc(size_t size, size_t alignment) {
-  size_t start = (metadata_used + alignment - 1) & ~(alignment - 1);
-  if (start > sizeof(metadata) || size > sizeof(metadata) - start) {
-    return NULL;
-  }
-  metadata_used = start + size;
-  return metadata + start;
-}
-
-void boot_alloc_finish(void) {}
-
-uintptr_t arch_phys_to_virt(uintptr_t phys) {
-  return phys;
-}
-
-uintptr_t arch_virt_to_phys(uintptr_t virt) {
-  return virt;
-}
-
-bool arch_interrupts_enabled(void) {
-  return interrupts_enabled;
-}
-
-void arch_interrupts_disable(void) {
-  interrupts_enabled = false;
-}
-
-void arch_interrupts_enable(void) {
-  interrupts_enabled = true;
-}
-
-struct vmm_space* vmm_get_kernel_space(void) {
-  return &kernel_space;
-}
-
-enum vmm_status vmm_translate(const struct vmm_space* space, uintptr_t virt,
-                              uintptr_t* phys) {
-  if (space != &kernel_space || phys == NULL || virt < (uintptr_t)ram ||
-      virt >= (uintptr_t)ram + sizeof(ram)) {
-    return VMM_ERROR;
-  }
-  *phys = virt + (gap_page != 0 && virt >= gap_page ? 4096 : 0);
-  return VMM_OK;
-}
+#include "host_stubs.h"
 
 int main(void) {
   assert(pmm_init() == PMM_OK);
@@ -90,7 +24,13 @@ int main(void) {
   range.device_start = 0;  // The context owns its copy.
 
   struct dma_buffer* buffer;
+  for (size_t i = 0; i < range.size; ++i) {
+    ram[16 * 4096 + i] = 0xa5;
+  }
   assert(dma_alloc_coherent(ctx, 6000, 8192, &buffer) == DMA_OK);
+  for (size_t i = 0; i < dma_buffer_allocation_size(buffer); ++i) {
+    assert(((unsigned char*)dma_buffer_cpu_addr(buffer))[i] == 0);
+  }
   assert(((uintptr_t)dma_buffer_cpu_addr(buffer) & 8191) == 0);
   assert((dma_buffer_device_addr(buffer) & 8191) == 0);
   assert(dma_buffer_device_addr(buffer) ==

@@ -35,8 +35,9 @@ enum dma_result {
   DMA_ERROR_INTERNAL = -6,
 };
 
-// Trusted platform setup provides the direct-DMA configuration in
-// <dma/config.h>. IOMMU-backed device assignment is not implemented yet.
+// Trusted platform setup provides the configuration in <dma/config.h>, which
+// selects direct or IOMMU-backed DMA. Creation fails with DMA_ERROR_UNSUPPORTED
+// when the device's IOMMU is unusable; it never falls back to direct DMA.
 // The context must outlive all its buffers and mappings; destroy returns
 // DMA_ERROR_BUSY while any remain. Stop new uses before destroying a context.
 enum dma_result dma_ctx_create(const struct dma_device_config* config,
@@ -46,8 +47,9 @@ enum dma_result dma_ctx_destroy(struct dma_ctx* ctx);
 // Allocates memory visible to both CPU and device without explicit cache sync.
 // Fails with DMA_ERROR_UNSUPPORTED if this guarantee cannot be provided.
 // size must be nonzero; alignment must be a nonzero power of two and applies
-// to both returned addresses.
-// The device must stop using the buffer before it is freed.
+// to both returned addresses. The memory is zeroed.
+// The device must stop using the buffer before it is freed. If freeing fails,
+// the memory stays allocated because the device may still be able to reach it.
 enum dma_result dma_alloc_coherent(struct dma_ctx* ctx, size_t size,
                                    size_t alignment, struct dma_buffer** out);
 enum dma_result dma_free_coherent(struct dma_buffer* buffer);
@@ -58,9 +60,12 @@ uintptr_t dma_buffer_phys_addr(const struct dma_buffer* buffer);
 size_t dma_buffer_allocation_size(const struct dma_buffer* buffer);
 
 // Maps existing memory for one device. The caller retains ownership and must
-// not free or move it until unmap. The direct backend currently requires a
-// cache-coherent device and physically contiguous memory in one DMA window.
-// The device must finish DMA before unmap.
+// not free or move it until unmap. Both backends currently require a
+// cache-coherent device; the direct backend also requires physically contiguous
+// memory in one DMA window. An IOMMU context exposes whole pages, including any
+// neighbouring data in the first and last page.
+// The device must finish DMA before unmap. If either call returns
+// DMA_ERROR_INTERNAL, the device may still reach the memory: do not reuse it.
 enum dma_result dma_map(struct dma_ctx* ctx, const struct dma_memory* memory,
                         enum dma_direction direction, struct dma_mapping** out);
 enum dma_result dma_unmap(struct dma_mapping* mapping);
