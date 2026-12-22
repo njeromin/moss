@@ -51,25 +51,12 @@ int elf_load_bootstrap(struct process* proc, const void* elf_data,
   }
 
   // Validate target machine architecture.
-#if defined(KERNEL_ARCH_RISCV64)
-  if (ehdr->e_machine != EM_RISCV) {
+  if (ehdr->e_machine != EM_NATIVE) {
     console_log(_CONSOLE_LOG_SUBJECT,
-                "Mismatch in machine architecture (expected RISC-V).\n");
+                "ELF is for another architecture (machine %u).\n",
+                (unsigned)ehdr->e_machine);
     return ELF_LOAD_ERR_UNSUPPORTED;
   }
-#elif defined(KERNEL_ARCH_X86_64)
-  if (ehdr->e_machine != EM_X86_64) {
-    console_log(_CONSOLE_LOG_SUBJECT,
-                "Mismatch in machine architecture (expected x86-64).\n");
-    return ELF_LOAD_ERR_UNSUPPORTED;
-  }
-#elif defined(KERNEL_ARCH_AARCH64)
-  if (ehdr->e_machine != EM_AARCH64) {
-    console_log(_CONSOLE_LOG_SUBJECT,
-                "Mismatch in machine architecture (expected AArch64).\n");
-    return ELF_LOAD_ERR_UNSUPPORTED;
-  }
-#endif
 
   if (ehdr->e_phentsize < sizeof(struct elf64_phdr) || ehdr->e_phnum == 0) {
     console_log(_CONSOLE_LOG_SUBJECT,

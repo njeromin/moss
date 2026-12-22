@@ -6,6 +6,9 @@
 // Core Lifecycle Syscalls
 #define SYSCALL_YIELD 0x00
 #define SYSCALL_EXIT 0x01
+// Print one line of at most DEBUG_LOG_MAX_BYTES to the kernel console.
+#define SYSCALL_DEBUG_LOG 0x02
+#define DEBUG_LOG_MAX_BYTES 256
 
 // Memory & Address Space Syscalls
 #define SYSCALL_VSPACE_CREATE 0x10
@@ -13,7 +16,16 @@
 #define SYSCALL_VSPACE_MAP 0x12
 #define SYSCALL_VSPACE_UNMAP 0x13
 #define SYSCALL_FRAME_ALLOC 0x14
+// Unit of frame allocation and of mapping addresses and sizes.
+#define FRAME_SIZE 4096
 #define SYSCALL_FRAME_FREE 0x15
+// Query a memory range capability, which SYSCALL_VSPACE_MAP maps like a frame.
+#define SYSCALL_MEMORY_RANGE_INFO 0x16
+
+// SYSCALL_MEMORY_RANGE_INFO fields
+#define MEMORY_RANGE_SIZE 0
+// Where the range starts within its first mapped page.
+#define MEMORY_RANGE_PAGE_OFFSET 1
 
 // Task Management Syscalls
 #define SYSCALL_TASK_CREATE 0x20
@@ -75,6 +87,10 @@ enum syscall_error {
 #define CAP_SLOT_VSPACE 1
 #define CAP_SLOT_CNODE 2
 #define CAP_SLOT_TASK 3
+// Read-only memory range holding the initramfs archive (initd only)
+#define CAP_SLOT_INITRAMFS 4
+// Memory range of the PCI configuration space, if the machine has one
+#define CAP_SLOT_PCI_CONFIG 5
 
 // Special slot specifier to request the next free slot
 #define CAP_SLOT_ANY ((uint32_t)-1)

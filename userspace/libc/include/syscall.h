@@ -105,6 +105,21 @@ static inline _Noreturn void sys_exit(int code) {
   }
 }
 
+static inline int sys_debug_log(const char* text, size_t length) {
+  return (int)_syscall2(SYSCALL_DEBUG_LOG, (long)text, (long)length, NULL);
+}
+
+static inline int sys_memory_range_info(uint32_t range_slot, uint32_t field,
+                                        size_t* value) {
+  long r1 = 0;
+  long res = _syscall2(SYSCALL_MEMORY_RANGE_INFO, (long)range_slot, (long)field,
+                       &r1);
+  if (res == SYS_OK && value != NULL) {
+    *value = (size_t)r1;
+  }
+  return (int)res;
+}
+
 static inline int sys_frame_alloc(size_t count, uint32_t out_slot,
                                   uint32_t* assigned_slot) {
   long r1 = 0;

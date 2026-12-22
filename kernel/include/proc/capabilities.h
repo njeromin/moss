@@ -19,6 +19,7 @@ enum cap_type {
   CAP_TYPE_CNODE,
   CAP_TYPE_DMA_CONTEXT,
   CAP_TYPE_DMA_BUFFER,
+  CAP_TYPE_MEMORY_RANGE,
 };
 
 enum cap_rights {

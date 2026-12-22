@@ -6,10 +6,12 @@
 #include <core/console.h>
 #include <core/panic.h>
 #include <memory/init.h>
+#include <memory/memory_range.h>
 #include <memory/pmm.h>
 #include <memory/vmm.h>
 #include <initramfs/initramfs.h>
 #include <iommu/init.h>
+#include <pci/host_bridge.h>
 #include <proc/capabilities.h>
 #include <proc/elf_loader.h>
 #include <proc/init.h>
@@ -21,7 +23,21 @@
 
 #define _CONSOLE_LOG_SUBJECT "kmain"
 
-static void init_userspace(void) {
+// Give initd a range, if this machine has it.
+static void grant_range(struct process* proc, cap_ptr_t slot,
+                        struct memory_range* range, uint8_t rights) {
+  if (range == NULL) {
+    return;
+  }
+  struct capability cap = {
+      .type = CAP_TYPE_MEMORY_RANGE,
+      .rights = rights,
+      .object = range,
+  };
+  cap_table_insert(&proc->capabilities, slot, &cap, NULL);
+}
+
+static void init_userspace(const struct device_discovery_info* discovery) {
   const void* initd_bin = NULL;
   size_t initd_size = 0;
   if (initramfs_find_file("initd", &initd_bin, &initd_size) != 0) {
@@ -69,6 +85,17 @@ static void init_userspace(void) {
   };
   cap_table_insert(&proc->capabilities, CAP_SLOT_TASK, &cap_task, NULL);
 
+  uintptr_t initramfs;
+  size_t initramfs_size;
+  if (get_initramfs_addr(discovery, &initramfs, &initramfs_size) == 0) {
+    grant_range(proc, CAP_SLOT_INITRAMFS,
+                memory_range_create(arch_virt_to_phys(initramfs),
+                                    initramfs_size),
+                CAP_RIGHT_READ);
+  }
+  grant_range(proc, CAP_SLOT_PCI_CONFIG, pci_find_config_space(discovery),
+              CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_GRANT);
+
   console_log(_CONSOLE_LOG_SUBJECT,
               "Scheduling init task (tid=%zu, entry=0x%zx).\n", task->tid,
               (size_t)load_result.entry_point);
@@ -91,7 +118,7 @@ void kmain(struct entry_info entry_info) {
 
   sched_init();
 
-  init_userspace();
+  init_userspace(&entry_info.device_discovery);
 
   sched_start();
 

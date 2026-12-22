@@ -34,6 +34,7 @@ target_include_directories(userspace_options INTERFACE
 target_link_libraries(userspace_options INTERFACE common)
 
 add_library(libc STATIC
+    libc/src/log.c
     libc/src/string.c
     libc/src/memory.c
 )
@@ -75,6 +76,7 @@ endfunction()
 add_subdirectory(libfsd)
 add_subdirectory(services/initd)
 add_subdirectory(services/ext2d)
+add_subdirectory(services/pcid)
 
 # List of user-space programmes to package into the CPIO newc archive.
 # Future programmes or services can be added to this list or registered using
@@ -82,6 +84,7 @@ add_subdirectory(services/ext2d)
 set(USERSPACE_PROGRAMS
     initd
     ext2d
+    pcid
 )
 
 foreach(prog IN LISTS USERSPACE_PROGRAMS)

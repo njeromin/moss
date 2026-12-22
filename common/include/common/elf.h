@@ -63,6 +63,15 @@ typedef int64_t elf64_sxword_t;
 #define EM_AARCH64 183
 #define EM_RISCV 243
 
+// The machine this code is compiled for.
+#if defined(__riscv)
+#define EM_NATIVE EM_RISCV
+#elif defined(__x86_64__)
+#define EM_NATIVE EM_X86_64
+#elif defined(__aarch64__)
+#define EM_NATIVE EM_AARCH64
+#endif
+
 // ELF File Header.
 struct elf64_ehdr {
   unsigned char e_ident[EI_NIDENT];

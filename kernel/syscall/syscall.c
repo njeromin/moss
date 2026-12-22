@@ -11,6 +11,7 @@
 #include <core/console.h>
 #include <dma/dma.h>
 #include <ipc/channel.h>
+#include <memory/memory_range.h>
 #include <memory/pmm.h>
 #include <memory/vmm.h>
 #include <proc/capabilities.h>
@@ -19,6 +20,34 @@
 #include <sched/sched.h>
 
 #define _CONSOLE_LOG_SUBJECT "syscall"
+
+_Static_assert(FRAME_SIZE == PMM_FRAME_SIZE && FRAME_SIZE == PAGE_SIZE,
+               "Userspace and the kernel must agree on the frame size");
+
+// Copy user memory without trusting the address. Fails on unmapped pages.
+static bool copy_from_user(const struct process* proc, void* out,
+                           virt_addr_t user, size_t size) {
+  if (user < PAGE_SIZE || user >= USER_STACK_TOP ||
+      size > USER_STACK_TOP - user) {
+    return false;
+  }
+  size_t done = 0;
+  while (done < size) {
+    phys_addr_t phys;
+    if (vmm_translate(&proc->memory_space, user + done, &phys) != VMM_OK ||
+        !memory_range_is_ram(phys)) {
+      return false;
+    }
+    size_t chunk = PAGE_SIZE - ((user + done) & PAGE_MASK);
+    if (chunk > size - done) {
+      chunk = size - done;
+    }
+    memory_copy((uint8_t*)out + done, (const void*)arch_phys_to_virt(phys),
+                chunk);
+    done += chunk;
+  }
+  return true;
+}
 
 void syscall_handler(size_t syscall_num,
                      const trap_register_t args[TRAP_ARG_REGISTER_COUNT],
@@ -47,6 +76,49 @@ void syscall_handler(size_t syscall_num,
         console_log(_CONSOLE_LOG_SUBJECT, "Process exited with status %d.\n",
                     (int)args[0]);
         sched_exit((int)args[0]);
+        break;
+      }
+
+    case SYSCALL_DEBUG_LOG:
+      {
+        size_t length = (size_t)args[1];
+        char text[DEBUG_LOG_MAX_BYTES + 1];
+        if (caller_proc == NULL || length > DEBUG_LOG_MAX_BYTES ||
+            !copy_from_user(caller_proc, text, (virt_addr_t)args[0], length)) {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+          break;
+        }
+        // Keep processes from forging other log lines or terminal sequences.
+        for (size_t i = 0; i < length; ++i) {
+          if (text[i] < ' ' || text[i] > '~') {
+            text[i] = '?';
+          }
+        }
+        text[length] = '\0';
+        console_write("[process %zu] %s\n", caller_proc->pid, text);
+        break;
+      }
+
+    case SYSCALL_MEMORY_RANGE_INFO:
+      {
+        struct capability cap;
+        int lookup_res =
+            cnode == NULL
+                ? SYS_ERR_INVALID_ARG
+                : cap_table_lookup(cnode, (cap_ptr_t)args[0],
+                                   CAP_TYPE_MEMORY_RANGE, CAP_RIGHT_READ, &cap);
+        if (lookup_res != SYS_OK) {
+          *ret0 = (trap_register_t)lookup_res;
+          break;
+        }
+        const struct memory_range* range = cap.object;
+        if (args[1] == MEMORY_RANGE_SIZE) {
+          *ret1 = (trap_register_t)range->size;
+        } else if (args[1] == MEMORY_RANGE_PAGE_OFFSET) {
+          *ret1 = (trap_register_t)(range->phys & PAGE_MASK);
+        } else {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+        }
         break;
       }
 
@@ -335,16 +407,30 @@ void syscall_handler(size_t syscall_num,
         struct process* target_proc = (struct process*)cap_vspace.object;
 
         struct capability cap_frame;
-        int frame_res = cap_table_lookup(cnode, frame_slot, CAP_TYPE_FRAME,
+        int frame_res = cap_table_lookup(cnode, frame_slot, CAP_TYPE_NONE,
                                          CAP_RIGHT_READ, &cap_frame);
         if (frame_res != SYS_OK) {
           *ret0 = (trap_register_t)frame_res;
           break;
         }
 
-        phys_addr_t phys = (phys_addr_t)(uintptr_t)cap_frame.object;
-        size_t frame_count = (size_t)cap_frame.badge;
-        size_t map_size = frame_count * PMM_FRAME_SIZE;
+        phys_addr_t phys;
+        size_t map_size;
+        if (cap_frame.type == CAP_TYPE_FRAME) {
+          phys = (phys_addr_t)(uintptr_t)cap_frame.object;
+          map_size = (size_t)cap_frame.badge * PMM_FRAME_SIZE;
+        } else if (cap_frame.type == CAP_TYPE_MEMORY_RANGE) {
+          const struct memory_range* range = cap_frame.object;
+          phys = memory_range_first_page(range);
+          map_size = memory_range_mapped_size(range);
+          if (perms & PAGE_EXEC) {
+            *ret0 = (trap_register_t)SYS_ERR_RIGHTS;
+            break;
+          }
+        } else {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_CAP;
+          break;
+        }
 
         if ((vaddr & PAGE_MASK) != 0 || vaddr < PAGE_SIZE ||
             vaddr >= USER_STACK_TOP || map_size > USER_STACK_TOP - vaddr) {
