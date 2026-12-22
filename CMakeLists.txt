@@ -65,6 +65,7 @@ add_subdirectory(kernel)
 
 if(OS_ARCH STREQUAL "riscv64")
     add_subdirectory(tests/memory)
+    add_subdirectory(tests/iommu)
 endif()
 
 option(OS_BUILD_CHECKS "Build a freestanding C/assembly toolchain check" OFF)

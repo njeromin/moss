@@ -12,6 +12,9 @@
 
 // Drivers built into this kernel, ending with NULL.
 static const struct iommu_fdt_driver* const drivers[] = {
+#ifdef KERNEL_ARCH_RISCV64
+    &riscv_iommu_fdt_driver,
+#endif
     NULL,
 };
 

@@ -3,6 +3,7 @@
 #include <arch/cpu.h>
 #include <arch/memory/layout.h>
 #include <asm/paging_info.h>
+#include <asm/pte.h>
 #include <common/memory.h>
 #include <core/panic.h>
 #include <memory/pmm.h>
@@ -69,31 +70,9 @@ void arch_paging_release_tag(size_t tag) {
 #define SV39_USER_ENTRIES 256
 #define SV39_KERNEL_ENTRIES 256
 
-#define PTE_PPN_SHIFT 10
-
-// Hardware PTE flags (Sv39)
-#define PTE_VALID (1ULL << 0)
-#define PTE_READ (1ULL << 1)
-#define PTE_WRITE (1ULL << 2)
-#define PTE_EXECUTE (1ULL << 3)
-#define PTE_USER (1ULL << 4)
-#define PTE_GLOBAL (1ULL << 5)
-#define PTE_ACCESSED (1ULL << 6)
-#define PTE_DIRTY (1ULL << 7)
-
 // Extract 9-bit VPN index for level (2, 1, or 0)
 static inline size_t vpn(virt_addr_t va, int level) {
   return (va >> (12 + (level * 9))) & 0x1FF;
-}
-
-// Convert PTE to its target physical address
-static inline phys_addr_t pte_to_phys(uint64_t pte) {
-  return ((pte >> PTE_PPN_SHIFT) << PAGE_SHIFT);
-}
-
-// Convert physical address to PTE PPN bits
-static inline uint64_t phys_to_ppn(phys_addr_t pa) {
-  return ((pa >> PAGE_SHIFT) << PTE_PPN_SHIFT);
 }
 
 static size_t leaf_size(int level) {

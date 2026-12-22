@@ -122,6 +122,25 @@ enum vmm_status vmm_map(struct vmm_space* space, uintptr_t virt, uintptr_t phys,
              : VMM_ERROR;
 }
 
+void* vmm_map_device(phys_addr_t phys, size_t size) {
+  if (size == 0 || phys >= DIRECT_MAP_PHYS_LIMIT ||
+      size > DIRECT_MAP_PHYS_LIMIT - phys) {
+    return NULL;
+  }
+  uintptr_t start = align_down(phys, PAGE_SIZE);
+  uintptr_t end = align_up(phys + size, PAGE_SIZE);
+  for (uintptr_t page = start; page < end; page += PAGE_SIZE) {
+    uintptr_t virt = arch_phys_to_virt(page);
+    uintptr_t mapped;
+    if (vmm_translate(&kernel_space, virt, &mapped) != VMM_OK &&
+        vmm_map(&kernel_space, virt, page, PAGE_SIZE, PAGE_READ | PAGE_WRITE) !=
+            VMM_OK) {
+      return NULL;
+    }
+  }
+  return (void*)arch_phys_to_virt(phys);
+}
+
 enum vmm_status vmm_unmap(struct vmm_space* space, uintptr_t virt,
                           size_t size) {
   if (space == NULL || size == 0) {

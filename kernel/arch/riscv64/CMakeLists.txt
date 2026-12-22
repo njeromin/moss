@@ -24,6 +24,8 @@ list(APPEND KERNEL_SOURCES
     arch/riscv64/memory/paging/paging_hw.c
     arch/riscv64/memory/layout/layout.c
     arch/riscv64/memory/layout/memory_map.c
+    arch/riscv64/iommu/iommu.c
+    arch/riscv64/iommu/io_table.c
     arch/riscv64/timer.c
     arch/riscv64/tempconsole.c
 )

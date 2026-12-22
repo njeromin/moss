@@ -31,6 +31,12 @@ void vmm_switch_space(const struct vmm_space* space);
 enum vmm_status vmm_map(struct vmm_space* space, virt_addr_t virt,
                         phys_addr_t phys, size_t size, uint8_t flags);
 
+// Map device registers into the kernel at their direct-map address, returning
+// NULL on failure. The range must not contain RAM. Mapping a range again returns
+// the existing mapping. Relies on the platform making the physical range
+// uncacheable.
+void* vmm_map_device(phys_addr_t phys, size_t size);
+
 enum vmm_status vmm_unmap(struct vmm_space* space, virt_addr_t virt,
                           size_t size);
 

@@ -11,3 +11,5 @@ struct iommu_fdt_driver {
   // with phandle as its firmware_id; on failure, log the reason.
   void (*probe)(uint32_t phandle, phys_addr_t regs, size_t regs_size);
 };
+
+extern const struct iommu_fdt_driver riscv_iommu_fdt_driver;
