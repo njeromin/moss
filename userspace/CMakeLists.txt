@@ -75,6 +75,7 @@ endfunction()
 
 # User-space libraries and programme subdirectories
 add_subdirectory(libfsd)
+add_subdirectory(libprogram)
 add_subdirectory(services/initd)
 add_subdirectory(services/ext2d)
 add_subdirectory(services/pcid)

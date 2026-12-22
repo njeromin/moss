@@ -17,6 +17,7 @@ foreach(cpu_count IN ITEMS 1 2)
             "initd: self test passed"
             "initd: memory test passed"
             "initd: IPC test passed"
+            "initd: program test passed"
             "initd: DMA lifetime test passed"
             "initd: DMA device test passed"
             "initd: interrupt ownership test passed"

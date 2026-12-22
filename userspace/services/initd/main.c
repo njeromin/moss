@@ -4,16 +4,18 @@
 #include <common/cpio.h>
 #include <common/fdt.h>
 #include <common/fdt_pci.h>
+#include <program/program.h>
 #include "dma_test.h"
 #include "ipc_test.h"
 #include "irq_test.h"
 #include "memory_test.h"
+#include "program_test.h"
 #include "self_test.h"
-#include "spawn.h"
 
 // Free addresses in initd, well away from its own segments.
 #define DEVICE_TREE_VADDR 0x1f000000ULL
 #define INITRAMFS_VADDR 0x20000000ULL
+#define SCRATCH_VADDR 0x30000000ULL
 
 struct initramfs {
   const void* data;
@@ -42,32 +44,30 @@ static int grant_pci_lines(const struct program* pcid, const void* dtb) {
   return err;
 }
 
-static int start_pcid(const struct initramfs* initramfs, const void* dtb) {
-  struct cpio_file file;
-  if (cpio_find(initramfs->data, initramfs->size, "pcid", &file) != 0) {
-    return SYS_ERR_NOT_FOUND;
+static int grant_pcid(const struct program* pcid, const void* dtb) {
+  const uint32_t slots[] = {CAP_SLOT_PCI_CONFIG, CAP_SLOT_PCI_MEMORY,
+                            CAP_SLOT_PCI_BRIDGE, CAP_SLOT_DEVICE_TREE};
+  for (size_t i = 0; i < sizeof(slots) / sizeof(slots[0]); ++i) {
+    int err = program_grant(pcid, slots[i], slots[i]);
+    if (err != SYS_OK) {
+      return err;
+    }
   }
+  return grant_pci_lines(pcid, dtb);
+}
+
+static int start_pcid(const struct cpio_file* file, const void* dtb) {
   struct program pcid;
-  int err = program_load(file.data, file.size, &pcid);
-  if (err == SYS_OK) {
-    err = program_grant(&pcid, CAP_SLOT_PCI_CONFIG, CAP_SLOT_PCI_CONFIG);
+  int err = program_load(file->data, file->size, SCRATCH_VADDR, &pcid);
+  if (err != SYS_OK) {
+    return err;
   }
-  if (err == SYS_OK) {
-    err = program_grant(&pcid, CAP_SLOT_PCI_MEMORY, CAP_SLOT_PCI_MEMORY);
+  err = grant_pcid(&pcid, dtb);
+  if (err != SYS_OK) {
+    program_destroy(&pcid);
+    return err;
   }
-  if (err == SYS_OK) {
-    err = program_grant(&pcid, CAP_SLOT_PCI_BRIDGE, CAP_SLOT_PCI_BRIDGE);
-  }
-  if (err == SYS_OK) {
-    err = program_grant(&pcid, CAP_SLOT_DEVICE_TREE, CAP_SLOT_DEVICE_TREE);
-  }
-  if (err == SYS_OK) {
-    err = grant_pci_lines(&pcid, dtb);
-  }
-  if (err == SYS_OK) {
-    err = program_start(&pcid);
-  }
-  return err;
+  return program_start(&pcid);
 }
 
 int main(void) {
@@ -116,10 +116,22 @@ int main(void) {
     return 1;
   }
 
+  struct cpio_file pcid;
+  if (cpio_find(initramfs.data, initramfs.size, "pcid", &pcid) != 0) {
+    log_line("initd: cannot find pcid");
+    return 1;
+  }
+  failed_step = program_test(pcid.data, pcid.size, SCRATCH_VADDR);
+  if (failed_step != 0) {
+    log_line("initd: program test failed at step %u", (unsigned)failed_step);
+    return failed_step;
+  }
+  log_line("initd: program test passed");
+
   // Machines without PCI have no configuration space capability.
   if (sys_memory_range_info(CAP_SLOT_PCI_CONFIG, MEMORY_RANGE_SIZE, NULL) ==
       SYS_OK) {
-    err = start_pcid(&initramfs, dtb);
+    err = start_pcid(&pcid, dtb);
     if (err != SYS_OK) {
       log_line("initd: cannot start pcid (error -%u)", (unsigned)-err);
       return 1;

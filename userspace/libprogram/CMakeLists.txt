@@ -1,0 +1,13 @@
+add_library(libprogram STATIC
+    src/program.c
+)
+
+target_include_directories(libprogram PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(libprogram PUBLIC
+    libc
+    userspace_options
+    common
+)
