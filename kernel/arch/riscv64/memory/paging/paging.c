@@ -21,16 +21,7 @@ static size_t asid_max;
 static bool asids_initialised;
 
 void arch_paging_init_cpu(void) {
-  uint64_t original;
-  uint64_t observed;
-  __asm__ volatile("csrr %0, satp" : "=r"(original));
-  uint64_t probe = original | (0xffffULL << 44);
-  __asm__ volatile(
-      "csrw satp, %1\n\tcsrr %0, satp\n\tcsrw satp, %2\n\tsfence.vma zero, zero"
-      : "=&r"(observed)
-      : "r"(probe), "r"(original)
-      : "memory");
-  size_t supported = (observed >> 44) & 0xffffULL;
+  size_t supported = riscv64_paging_probe_asids();
   if (!asids_initialised) {
     asid_max = supported;
     asids_initialised = true;
@@ -360,6 +351,54 @@ static inline int is_table_empty(const uint64_t* table) {
   return 1;
 }
 
+// Work left over from clearing entries, so that one flush covers all of them.
+struct unmap_batch {
+  bool changed;
+  // Detached tables, linked through their first entries. A CPU may still have
+  // these tables cached until the flush, so they must not be freed before it.
+  // The links are page-aligned, so the hardware reads them as invalid entries.
+  phys_addr_t tables;
+};
+
+static void detach_table(uint64_t* entry, struct unmap_batch* batch) {
+  uint64_t old = __atomic_exchange_n(entry, 0, __ATOMIC_SEQ_CST);
+  phys_addr_t table = pte_to_phys(old);
+  __atomic_store_n((uint64_t*)arch_phys_to_virt(table), batch->tables,
+                   __ATOMIC_RELAXED);
+  batch->tables = table;
+  batch->changed = true;
+}
+
+// Detach the Level 0 table under entry1, if there is one and it is empty, and
+// then the Level 1 table containing entry1 if that is empty too.
+static void prune_tables(uint64_t* table2, size_t idx2, uint64_t* entry1,
+                         struct unmap_batch* batch) {
+  uint64_t pte1 = __atomic_load_n(entry1, __ATOMIC_ACQUIRE);
+  if ((pte1 & PTE_VALID) && !(pte1 & (PTE_READ | PTE_WRITE | PTE_EXECUTE)) &&
+      is_table_empty((uint64_t*)arch_phys_to_virt(pte_to_phys(pte1)))) {
+    detach_table(entry1, batch);
+  }
+  // Kernel root entries may have been copied to other spaces. Keep their
+  // shared Level 1 tables alive, including when operating on the master.
+  if (idx2 < SV39_USER_ENTRIES &&
+      is_table_empty((uint64_t*)arch_phys_to_virt(pte_to_phys(table2[idx2])))) {
+    detach_table(&table2[idx2], batch);
+  }
+}
+
+// Invalidate everything in the batch on every CPU, then free its tables.
+static void finish_unmap(struct unmap_batch* batch) {
+  if (!batch->changed) {
+    return;
+  }
+  arch_paging_flush_all();
+  while (batch->tables != 0) {
+    phys_addr_t table = batch->tables;
+    batch->tables = *(uint64_t*)arch_phys_to_virt(table);
+    pmm_free(table, 1);
+  }
+}
+
 static int unmap_ext_locked(phys_addr_t root, virt_addr_t virt,
                             struct page_status* out_status,
                             phys_addr_t* out_phys) {
@@ -411,9 +450,6 @@ static int unmap_ext_locked(phys_addr_t root, virt_addr_t virt,
     return PAGING_ERR_NOT_MAPPED;
   }
 
-  // Invalidate the TLB entry for this virtual address
-  arch_paging_flush_page(virt);
-
   // Return dynamic Accessed/Dirty status if requested
   if (out_status != NULL) {
     out_status->accessed = (old_pte & PTE_ACCESSED) != 0;
@@ -425,29 +461,9 @@ static int unmap_ext_locked(phys_addr_t root, virt_addr_t virt,
     *out_phys = pte_to_phys(old_pte);
   }
 
-  // Prune Level 0 table if it has no remaining entries
-  if (is_table_empty(table0)) {
-    __atomic_exchange_n(&table1[idx1], 0, __ATOMIC_SEQ_CST);
-
-    // Kernel root entries may have been copied to other spaces. Keep their
-    // shared Level 1 tables alive, including when operating on the master.
-    int is_shared_kernel_slot = (idx2 >= SV39_USER_ENTRIES);
-    bool prune_l1 = false;
-    if (!is_shared_kernel_slot && is_table_empty(table1)) {
-      __atomic_exchange_n(&table2[idx2], 0, __ATOMIC_SEQ_CST);
-      prune_l1 = true;
-    }
-
-    // Invalidate non-leaf translation caches before returning table frames to PMM
-    // to prevent hardware walkers from using stale page table hierarchy entries.
-    arch_paging_flush_all();
-
-    pmm_free(table0_phys, 1);
-    if (prune_l1) {
-      pmm_free(table1_phys, 1);
-    }
-  }
-
+  struct unmap_batch batch = {.changed = true};
+  prune_tables(table2, idx2, &table1[idx1], &batch);
+  finish_unmap(&batch);
   return PAGING_OK;
 }
 
@@ -585,18 +601,74 @@ static int set_status_locked(phys_addr_t root, virt_addr_t virt,
   return PAGING_OK;
 }
 
+// Clear entries from virt up to end, within one Level 0 table or one large leaf.
+// Large leaves are cleared whole if the range covers them and split otherwise.
+// Advances virt past what was cleared, even on failure.
+static int clear_entries(phys_addr_t root, virt_addr_t* virt, virt_addr_t end,
+                         struct unmap_batch* batch) {
+  uint64_t* table2 = (uint64_t*)arch_phys_to_virt(root);
+  size_t idx2 = vpn(*virt, 2);
+  uint64_t* entry = &table2[idx2];
+  for (int level = 2; level > 0; --level) {
+    uint64_t pte = __atomic_load_n(entry, __ATOMIC_ACQUIRE);
+    if (!(pte & PTE_VALID)) {
+      return PAGING_ERR_NOT_MAPPED;
+    }
+    if (pte & (PTE_READ | PTE_WRITE | PTE_EXECUTE)) {
+      size_t size = leaf_size(level);
+      // Other spaces have their own copies of kernel root entries, so those must
+      // be split rather than cleared.
+      bool shared = level == 2 && idx2 >= SV39_USER_ENTRIES;
+      if (!shared && (*virt & (size - 1)) == 0 && end - *virt >= size) {
+        __atomic_exchange_n(entry, 0, __ATOMIC_SEQ_CST);
+        batch->changed = true;
+        *virt += size;
+        if (level == 1) {
+          prune_tables(table2, idx2, entry, batch);
+        }
+        return PAGING_OK;
+      }
+      int result = split_leaf(entry, level);
+      if (result != PAGING_OK) {
+        return result;
+      }
+      pte = __atomic_load_n(entry, __ATOMIC_ACQUIRE);
+    }
+    if (level == 1) {
+      uint64_t* table0 = (uint64_t*)arch_phys_to_virt(pte_to_phys(pte));
+      int result = PAGING_OK;
+      do {
+        uint64_t old =
+            __atomic_exchange_n(&table0[vpn(*virt, 0)], 0, __ATOMIC_SEQ_CST);
+        if (!(old & PTE_VALID)) {
+          result = PAGING_ERR_NOT_MAPPED;
+          break;
+        }
+        batch->changed = true;
+        *virt += PAGE_SIZE;
+      } while (*virt < end && vpn(*virt, 0) != 0);
+      prune_tables(table2, idx2, entry, batch);
+      return result;
+    }
+    entry = &((uint64_t*)arch_phys_to_virt(pte_to_phys(pte)))[vpn(*virt, 1)];
+  }
+  return PAGING_ERR_NOT_MAPPED;
+}
+
 static int unmap_range_locked(phys_addr_t root, virt_addr_t virt, size_t size) {
   if (!root || !size || (virt & PAGE_MASK) || (size & PAGE_MASK) ||
       size > UINTPTR_MAX - virt) {
     return PAGING_ERR_INVALID_ARG;
   }
-  for (size_t offset = 0; offset < size; offset += PAGE_SIZE) {
-    int result = unmap_ext_locked(root, virt + offset, NULL, NULL);
-    if (result != PAGING_OK) {
-      return result;
-    }
+  virt_addr_t end = virt + size;
+  struct unmap_batch batch = {0};
+  int result = PAGING_OK;
+  while (virt < end && result == PAGING_OK) {
+    result = clear_entries(root, &virt, end, &batch);
   }
-  return PAGING_OK;
+  // Flush even on failure, since earlier pages have been unmapped.
+  finish_unmap(&batch);
+  return result;
 }
 
 int arch_paging_create_space(phys_addr_t* out_root) {

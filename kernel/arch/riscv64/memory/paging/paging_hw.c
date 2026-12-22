@@ -3,6 +3,19 @@
 #include <asm/paging_info.h>
 #include <core/panic.h>
 
+size_t riscv64_paging_probe_asids(void) {
+  uint64_t original;
+  uint64_t observed;
+  __asm__ volatile("csrr %0, satp" : "=r"(original));
+  uint64_t probe = original | (0xffffULL << 44);
+  __asm__ volatile(
+      "csrw satp, %1\n\tcsrr %0, satp\n\tcsrw satp, %2\n\tsfence.vma zero, zero"
+      : "=&r"(observed)
+      : "r"(probe), "r"(original)
+      : "memory");
+  return (observed >> 44) & 0xffffULL;
+}
+
 void riscv64_paging_activate(phys_addr_t root, size_t tag) {
   uint64_t satp =
       (8ULL << 60) | ((tag & 0xffffULL) << 44) | (root >> PAGE_SHIFT);

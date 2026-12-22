@@ -1,5 +1,6 @@
 /* Host stress test using the real PMM and page-table code, with CPU/TLB stubs:
- cc -std=gnu11 -O2 -Wall -Wextra -Werror -pthread -Ikernel/include \
+ cc -std=gnu11 -O2 -Wall -Wextra -Werror -pthread \
+ -Itests/dma/include -Ikernel/include \
  -Icommon/include -Ikernel/arch/riscv64/include \
  tests/memory/concurrent_paging_test.c kernel/memory/pmm.c \
  kernel/arch/riscv64/memory/paging/paging.c common/memory.c \
@@ -54,6 +55,10 @@ void riscv64_paging_activate(phys_addr_t phys, size_t id) {
   (void)phys;
   (void)id;
   assert(!interrupts);
+}
+
+size_t riscv64_paging_probe_asids(void) {
+  return 0;
 }
 
 void arch_paging_flush_all(void) {
