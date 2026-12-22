@@ -16,12 +16,16 @@
 #define REG_CLASS 0x08
 #define REG_HEADER 0x0c
 #define REG_BAR0 0x10
+#define REG_INTERRUPT 0x3c
 
 #define COMMAND_IO (1u << 0)
 #define COMMAND_MEMORY (1u << 1)
 #define COMMAND_BUS_MASTER (1u << 2)
 // The upper half of REG_COMMAND holds write-one-to-clear status bits.
 #define COMMAND_MASK 0xffffu
+
+// 1 for INTA to 4 for INTD, or zero if the function has no wired interrupt.
+#define INTERRUPT_PIN(interrupt) (((interrupt) >> 8) & 0xff)
 
 #define HEADER_TYPE(header) (((header) >> 16) & 0x7f)
 #define HEADER_TYPE_DEVICE 0

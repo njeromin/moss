@@ -12,6 +12,7 @@
 #include <dma/dma.h>
 #include <ipc/channel.h>
 #include <ipc/notification.h>
+#include <irq/irq.h>
 #include <memory/memory_range.h>
 #include <memory/pmm.h>
 #include <memory/vmm.h>
@@ -1144,6 +1145,109 @@ void syscall_handler(size_t syscall_num,
         if (ret1 != NULL) {
           *ret1 = (trap_register_t)bits;
         }
+        break;
+      }
+
+    case SYSCALL_IRQ_RANGE_SLICE:
+      {
+        struct capability cap;
+        int result = cap_table_lookup(cnode, (cap_ptr_t)args[0],
+                                      CAP_TYPE_IRQ_RANGE, CAP_RIGHT_READ, &cap);
+        struct irq_range slice;
+        if (result == SYS_OK &&
+            (args[1] > UINT32_MAX || args[2] > UINT32_MAX ||
+             !irq_range_slice(irq_range_from_cap(&cap), (uint32_t)args[1],
+                              (uint32_t)args[2], &slice))) {
+          result = SYS_ERR_INVALID_ARG;
+        }
+        cap_ptr_t assigned_slot = 0;
+        if (result == SYS_OK) {
+          cap = irq_range_to_cap(slice, cap.rights);
+          result = cap_table_insert(cnode, (cap_ptr_t)args[3], &cap,
+                                    &assigned_slot);
+        }
+        *ret0 = (trap_register_t)result;
+        if (ret1 != NULL) {
+          *ret1 = (trap_register_t)assigned_slot;
+        }
+        break;
+      }
+
+    case SYSCALL_IRQ_CREATE:
+      {
+        struct capability cap;
+        int result =
+            cap_table_lookup(cnode, (cap_ptr_t)args[0], CAP_TYPE_IRQ_RANGE,
+                             CAP_RIGHT_READ | CAP_RIGHT_WRITE, &cap);
+        struct irq* irq;
+        if (result == SYS_OK) {
+          result = args[1] > UINT32_MAX
+                       ? SYS_ERR_INVALID_ARG
+                       : irq_create(irq_range_from_cap(&cap), (uint32_t)args[1],
+                                    &irq);
+        }
+        cap_ptr_t assigned_slot = 0;
+        if (result == SYS_OK) {
+          cap = (struct capability){
+              .type = CAP_TYPE_IRQ,
+              .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_GRANT,
+              .object = irq,
+          };
+          result =
+              cap_table_insert(cnode, (cap_ptr_t)args[2], &cap, &assigned_slot);
+          if (result != SYS_OK) {
+            cap_release(&cap);
+          }
+        }
+        *ret0 = (trap_register_t)result;
+        if (ret1 != NULL) {
+          *ret1 = (trap_register_t)assigned_slot;
+        }
+        break;
+      }
+
+    case SYSCALL_IRQ_BIND:
+      {
+        cap_ptr_t notification_slot = (cap_ptr_t)args[1];
+        uint64_t bits = (uint64_t)args[2];
+        bool unbind = notification_slot == CAP_SLOT_NULL;
+        struct capability cap_irq;
+        int result = !unbind && bits == 0
+                         ? SYS_ERR_INVALID_ARG
+                         : cap_table_acquire(cnode, (cap_ptr_t)args[0],
+                                             CAP_TYPE_IRQ, CAP_RIGHT_WRITE,
+                                             &cap_irq);
+        if (result != SYS_OK) {
+          *ret0 = (trap_register_t)result;
+          break;
+        }
+        if (unbind) {
+          irq_bind(cap_irq.object, NULL, 0);
+        } else {
+          struct capability cap;
+          result = cap_table_acquire(cnode, notification_slot,
+                                     CAP_TYPE_NOTIFICATION, CAP_RIGHT_WRITE,
+                                     &cap);
+          if (result == SYS_OK) {
+            irq_bind(cap_irq.object, cap.object, bits);
+            cap_release(&cap);
+          }
+        }
+        cap_release(&cap_irq);
+        *ret0 = (trap_register_t)result;
+        break;
+      }
+
+    case SYSCALL_IRQ_ACK:
+      {
+        struct capability cap;
+        int result = cap_table_acquire(cnode, (cap_ptr_t)args[0], CAP_TYPE_IRQ,
+                                       CAP_RIGHT_WRITE, &cap);
+        if (result == SYS_OK) {
+          result = irq_ack(cap.object);
+          cap_release(&cap);
+        }
+        *ret0 = (trap_register_t)result;
         break;
       }
 

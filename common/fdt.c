@@ -473,3 +473,47 @@ int fdt_property_i64(const void* blob, const struct fdt_node* node,
   *value = (int64_t)raw;
   return 0;
 }
+
+#define MAX_SEARCH_DEPTH 16
+
+// Matches by compatible string, or by phandle if that is null.
+static int find_below(const void* blob, const struct fdt_node* parent,
+                      const char* compatible, uint32_t phandle, unsigned depth,
+                      struct fdt_node* out) {
+  struct fdt_node child;
+  if (depth == MAX_SEARCH_DEPTH || fdt_first_child(blob, parent, &child) != 0) {
+    return -1;
+  }
+  do {
+    uint32_t value;
+    if (compatible != 0
+            ? fdt_is_compatible(blob, &child, compatible)
+            : fdt_property_u32(blob, &child, "phandle", &value) == 0 &&
+                  value == phandle) {
+      *out = child;
+      return 0;
+    }
+    if (find_below(blob, &child, compatible, phandle, depth + 1, out) == 0) {
+      return 0;
+    }
+  } while (fdt_next_sibling(blob, &child, &child) == 0);
+  return -1;
+}
+
+int fdt_find_compatible(const void* blob, const char* compatible,
+                        struct fdt_node* node) {
+  struct fdt_node root;
+  if (compatible == 0 || node == 0 || fdt_root(blob, &root) != 0) {
+    return -1;
+  }
+  return find_below(blob, &root, compatible, 0, 0, node);
+}
+
+int fdt_find_phandle(const void* blob, uint32_t phandle,
+                     struct fdt_node* node) {
+  struct fdt_node root;
+  if (node == 0 || fdt_root(blob, &root) != 0) {
+    return -1;
+  }
+  return find_below(blob, &root, 0, phandle, 0, node);
+}

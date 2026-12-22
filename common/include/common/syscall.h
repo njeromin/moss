@@ -82,6 +82,19 @@
 // Sleep until any bit is set, then return and clear them all.
 #define SYSCALL_NOTIFICATION_WAIT 0x62
 
+// Interrupt Syscalls. Lines are numbered as in the device tree.
+// Create a capability for part of a range of lines.
+#define SYSCALL_IRQ_RANGE_SLICE 0x70
+// Take a line. Fails with SYS_ERR_BUSY if it is already taken, which lasts until
+// every capability to it is gone.
+#define SYSCALL_IRQ_CREATE 0x71
+// Set bits in a notification when the interrupt fires, replacing any previous
+// binding. CAP_SLOT_NULL as the notification only removes it.
+#define SYSCALL_IRQ_BIND 0x72
+// Let the interrupt fire. Needed once after binding it, and then after handling
+// each interrupt. If the device is still interrupting, it fires again at once.
+#define SYSCALL_IRQ_ACK 0x73
+
 // Timeouts are in nanoseconds. Zero never blocks.
 #define TIMEOUT_FOREVER UINT64_MAX
 
@@ -116,6 +129,10 @@ enum syscall_error {
 #define CAP_SLOT_PCI_MEMORY 6
 // PCI host bridge, from which DMA contexts are created
 #define CAP_SLOT_PCI_BRIDGE 7
+// Read-only memory range holding the device tree
+#define CAP_SLOT_DEVICE_TREE 8
+// Interrupt lines, if the machine has a supported controller
+#define CAP_SLOT_IRQ_LINES 9
 
 // Special slot specifier to request the next free slot
 #define CAP_SLOT_ANY ((uint32_t)-1)

@@ -35,6 +35,7 @@ target_link_libraries(userspace_options INTERFACE common)
 
 add_library(libc STATIC
     libc/src/log.c
+    libc/src/memory_range.c
     libc/src/string.c
     libc/src/memory.c
 )

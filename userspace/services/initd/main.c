@@ -1,12 +1,17 @@
 #include <log.h>
+#include <memory_range.h>
 #include <syscall.h>
 #include <common/cpio.h>
+#include <common/fdt.h>
+#include <common/fdt_pci.h>
 #include "dma_test.h"
 #include "ipc_test.h"
+#include "irq_test.h"
 #include "self_test.h"
 #include "spawn.h"
 
-// Free address in initd, well away from its own segments.
+// Free addresses in initd, well away from its own segments.
+#define DEVICE_TREE_VADDR 0x1f000000ULL
 #define INITRAMFS_VADDR 0x20000000ULL
 
 struct initramfs {
@@ -14,25 +19,29 @@ struct initramfs {
   size_t size;
 };
 
-static int map_initramfs(struct initramfs* out) {
-  size_t offset;
-  int err =
-      sys_memory_range_info(CAP_SLOT_INITRAMFS, MEMORY_RANGE_SIZE, &out->size);
-  if (err == SYS_OK) {
-    err = sys_memory_range_info(CAP_SLOT_INITRAMFS, MEMORY_RANGE_PAGE_OFFSET,
-                                &offset);
+// Give pcid the lines which PCI devices can use, and no others.
+static int grant_pci_lines(const struct program* pcid, const void* dtb) {
+  struct fdt_node bridge;
+  uint32_t first;
+  uint32_t count;
+  uint32_t lines;
+  if (fdt_find_compatible(dtb, "pci-host-ecam-generic", &bridge) != 0 ||
+      fdt_pci_interrupt_range(dtb, &bridge, &first, &count) != 0) {
+    return SYS_OK;
+  }
+  int err = sys_irq_range_slice(CAP_SLOT_IRQ_LINES, first, count, CAP_SLOT_ANY,
+                                &lines);
+  if (err == SYS_ERR_INVALID_CAP) {
+    return SYS_OK;  // The kernel has no controller.
   }
   if (err == SYS_OK) {
-    err = sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_INITRAMFS, INITRAMFS_VADDR,
-                         PROT_READ);
-  }
-  if (err == SYS_OK) {
-    out->data = (const uint8_t*)INITRAMFS_VADDR + offset;
+    err = program_grant(pcid, lines, CAP_SLOT_IRQ_LINES);
+    sys_cap_delete(lines);
   }
   return err;
 }
 
-static int start_pcid(const struct initramfs* initramfs) {
+static int start_pcid(const struct initramfs* initramfs, const void* dtb) {
   struct cpio_file file;
   if (cpio_find(initramfs->data, initramfs->size, "pcid", &file) != 0) {
     return SYS_ERR_NOT_FOUND;
@@ -47,6 +56,12 @@ static int start_pcid(const struct initramfs* initramfs) {
   }
   if (err == SYS_OK) {
     err = program_grant(&pcid, CAP_SLOT_PCI_BRIDGE, CAP_SLOT_PCI_BRIDGE);
+  }
+  if (err == SYS_OK) {
+    err = program_grant(&pcid, CAP_SLOT_DEVICE_TREE, CAP_SLOT_DEVICE_TREE);
+  }
+  if (err == SYS_OK) {
+    err = grant_pci_lines(&pcid, dtb);
   }
   if (err == SYS_OK) {
     err = program_start(&pcid);
@@ -72,8 +87,23 @@ int main(void) {
     return failed_step;
   }
 
+  const void* dtb;
+  size_t dtb_size;
+  int err = memory_range_map(CAP_SLOT_DEVICE_TREE, DEVICE_TREE_VADDR, &dtb,
+                             &dtb_size);
+  if (err != SYS_OK) {
+    log_line("initd: cannot map device tree (error -%u)", (unsigned)-err);
+    return 1;
+  }
+  failed_step = irq_test(dtb);
+  if (failed_step != 0) {
+    log_line("initd: interrupt test failed at step %u", (unsigned)failed_step);
+    return failed_step;
+  }
+
   struct initramfs initramfs;
-  int err = map_initramfs(&initramfs);
+  err = memory_range_map(CAP_SLOT_INITRAMFS, INITRAMFS_VADDR, &initramfs.data,
+                         &initramfs.size);
   if (err != SYS_OK) {
     log_line("initd: cannot map initramfs (error -%u)", (unsigned)-err);
     return 1;
@@ -82,7 +112,7 @@ int main(void) {
   // Machines without PCI have no configuration space capability.
   if (sys_memory_range_info(CAP_SLOT_PCI_CONFIG, MEMORY_RANGE_SIZE, NULL) ==
       SYS_OK) {
-    err = start_pcid(&initramfs);
+    err = start_pcid(&initramfs, dtb);
     if (err != SYS_OK) {
       log_line("initd: cannot start pcid (error -%u)", (unsigned)-err);
       return 1;

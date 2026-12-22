@@ -184,6 +184,7 @@ bool arch_cpu_has_feature(enum cpu_feature feature) {
 }
 
 #define SSTATUS_SIE (1ULL << 1)
+#define SSTATUS_SDT (1ULL << 24)
 
 void arch_interrupts_enable(void) {
   __asm__ volatile("csrs sstatus, %0" : : "r"(SSTATUS_SIE) : "memory");
@@ -219,6 +220,9 @@ void arch_cpu_idle(void) {
 }
 
 _Noreturn void arch_cpu_run_on_stack(uintptr_t stack_top, void (*entry)(void)) {
+  // This abandons any trap being handled. With double trap prevention, SDT would
+  // otherwise stay set and keep interrupts disabled, even in arch_cpu_idle().
+  __asm__ volatile("csrc sstatus, %0" : : "r"(SSTATUS_SDT) : "memory");
   // Clearing s0 and ra ends stack traces here.
   __asm__ volatile("mv sp, %0\nli s0, 0\nli ra, 0\njr %1"
                    :

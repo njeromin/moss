@@ -2,6 +2,8 @@
 
 #include <arch/memory/layout.h>
 #include <arch/panic.h>
+#include <common/endian.h>
+#include <common/fdt.h>
 #include <common/memory.h>
 #include <core/console.h>
 #include <core/panic.h>
@@ -11,6 +13,7 @@
 #include <memory/vmm.h>
 #include <initramfs/initramfs.h>
 #include <iommu/init.h>
+#include <irq/irq.h>
 #include <pci/host_bridge.h>
 #include <proc/capabilities.h>
 #include <proc/elf_loader.h>
@@ -103,6 +106,19 @@ static void init_userspace(const struct device_discovery_info* discovery) {
                      NULL);
   }
 
+  const struct fdt_header* dtb =
+      (const struct fdt_header*)arch_phys_to_virt(discovery->dtb_phys);
+  struct memory_range device_tree = {
+      .phys = discovery->dtb_phys,
+      .size = be32toh((const uint8_t*)&dtb->totalsize),
+  };
+  grant_range(proc, CAP_SLOT_DEVICE_TREE, device_tree, CAP_RIGHT_READ);
+  struct irq_range lines = irq_all_lines();
+  if (lines.count != 0) {
+    struct capability cap_lines = irq_range_to_cap(lines, device_rights);
+    cap_table_insert(&proc->capabilities, CAP_SLOT_IRQ_LINES, &cap_lines, NULL);
+  }
+
   console_log(_CONSOLE_LOG_SUBJECT,
               "Scheduling init task (tid=%zu, entry=0x%zx).\n", task->tid,
               (size_t)load_result.entry_point);
@@ -119,6 +135,8 @@ void kmain(struct entry_info entry_info) {
   initramfs_load(&entry_info.device_discovery);
 
   smp_init(&entry_info.device_discovery, entry_info.boot_cpu_hardware_id);
+
+  irq_init(&entry_info.device_discovery, entry_info.boot_cpu_hardware_id);
 
   init_proc_system();
   if (init_channels() != 0 || init_notifications() != 0) {

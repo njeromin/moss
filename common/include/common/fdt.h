@@ -71,6 +71,12 @@ int fdt_property_string_is(const void *blob, const struct fdt_node *node,
 int fdt_is_compatible(const void *blob, const struct fdt_node *node,
                       const char *compatible);
 
+// Search the whole tree for the first compatible node, or for the node which
+// others refer to by the given phandle.
+int fdt_find_compatible(const void *blob, const char *compatible,
+                        struct fdt_node *node);
+int fdt_find_phandle(const void *blob, uint32_t phandle, struct fdt_node *node);
+
 int fdt_property_u32(const void *blob, const struct fdt_node *node,
                      const char *name, uint32_t *value);
 int fdt_property_u64(const void *blob, const struct fdt_node *node,

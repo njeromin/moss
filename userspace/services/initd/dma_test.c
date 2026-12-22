@@ -4,22 +4,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <syscall.h>
+#include "test_device.h"
 
 // PCI address 00:01.0.
-#define REQUESTER_ID (1u << 3)
-#define CONFIG_OFFSET ((size_t)REQUESTER_ID << 12)
+#define DEVICE 1
+#define REQUESTER_ID (DEVICE << 3)
 
 // Free addresses in initd.
 #define BUFFER_VADDR 0x11000000ULL
 #define SECOND_BUFFER_VADDR 0x11010000ULL
-#define CONFIG_VADDR 0x11020000ULL
-#define REGS_VADDR 0x11030000ULL
-
-// PCI configuration registers.
-#define PCI_IDENTITY 0x00
-#define PCI_COMMAND 0x04
-#define PCI_COMMAND_MEMORY_AND_MASTER 0x6
-#define PCI_BAR0 0x10
 
 // Registers of iommu-testdev.
 #define DEV_IDENTITY 0x00051b36
@@ -162,8 +155,10 @@ static int test_channel(void) {
   return 0;
 }
 
+static struct test_device device;
+
 static volatile uint32_t* device_register(unsigned offset) {
-  return (volatile uint32_t*)(REGS_VADDR + offset);
+  return &device.regs[offset / 4];
 }
 
 // Make the device write one word, and return its result.
@@ -206,41 +201,20 @@ static int test_device_accesses(void) {
 }
 
 static int test_device(void) {
-  volatile uint32_t* config = (volatile uint32_t*)CONFIG_VADDR;
-  uint32_t config_page;
-  uint32_t regs_page;
-  size_t bar;
-  if (sys_memory_range_slice(CAP_SLOT_PCI_CONFIG, CONFIG_OFFSET, FRAME_SIZE,
-                             CAP_SLOT_ANY, &config_page) != SYS_OK ||
-      sys_vspace_map(CAP_SLOT_VSPACE, config_page, CONFIG_VADDR,
-                     PROT_READ | PROT_WRITE) != SYS_OK) {
+  bool found;
+  if (!test_device_open(DEVICE, DEV_IDENTITY,
+                        PCI_COMMAND_MEMORY | PCI_COMMAND_BUS_MASTER, &device,
+                        &found)) {
     return 13;
   }
-  int result = 0;
-  if (config[PCI_IDENTITY / 4] == DEV_IDENTITY) {
-    if (sys_memory_range_info(CAP_SLOT_PCI_MEMORY, MEMORY_RANGE_DEVICE_ADDRESS,
-                              &bar) != SYS_OK ||
-        sys_memory_range_slice(CAP_SLOT_PCI_MEMORY, 0, FRAME_SIZE, CAP_SLOT_ANY,
-                               &regs_page) != SYS_OK ||
-        sys_vspace_map(CAP_SLOT_VSPACE, regs_page, REGS_VADDR,
-                       PROT_READ | PROT_WRITE) != SYS_OK) {
-      return 13;
-    }
-    config[PCI_BAR0 / 4] = (uint32_t)bar;
-    config[PCI_COMMAND / 4] = PCI_COMMAND_MEMORY_AND_MASTER;
-    __sync_synchronize();
-    result = test_device_accesses();
-    // Leave the device as it was for pcid.
-    config[PCI_COMMAND / 4] = 0;
-    config[PCI_BAR0 / 4] = 0;
-    sys_vspace_unmap(CAP_SLOT_VSPACE, REGS_VADDR, FRAME_SIZE);
-    sys_cap_delete(regs_page);
-    if (result == 0) {
-      log_line("initd: DMA device test passed");
-    }
+  if (!found) {
+    return 0;
   }
-  sys_vspace_unmap(CAP_SLOT_VSPACE, CONFIG_VADDR, FRAME_SIZE);
-  sys_cap_delete(config_page);
+  int result = test_device_accesses();
+  test_device_close(&device);
+  if (result == 0) {
+    log_line("initd: DMA device test passed");
+  }
   return result;
 }
 

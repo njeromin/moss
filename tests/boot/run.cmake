@@ -7,7 +7,7 @@ find_program(QEMU NAMES qemu-system-riscv64 REQUIRED)
 foreach(cpu_count IN ITEMS 1 2)
     execute_process(
         COMMAND "${QEMU}" -machine virt,iommu-sys=on
-            -device iommu-testdev,addr=01.0
+            -device iommu-testdev,addr=01.0 -device edu,addr=02.0
             -cpu rv64,ssdbltrp=true,smdbltrp=true,zicfilp=true
             -m 1G -smp ${cpu_count} -bios default -kernel "${BUILD_DIR}/kernel.elf"
             -initrd "${BUILD_DIR}/initramfs.cpio" -nographic
@@ -18,10 +18,13 @@ foreach(cpu_count IN ITEMS 1 2)
             "initd: IPC test passed"
             "initd: DMA lifetime test passed"
             "initd: DMA device test passed"
+            "initd: interrupt ownership test passed"
+            "initd: interrupt delivery test passed"
             "pcid: 00:00[.]0 1b36:0008 class 060000"
             "pcid: 00:01[.]0 1b36:0005 class 00ff00"
             "pcid: 00:01[.]0 bar 0 at 0x40000000, 4 KiB"
-            "pcid: found 2 functions")
+            "pcid: 00:02[.]0 interrupt line 34"
+            "pcid: found 3 functions")
         if(NOT output MATCHES "${expected}")
             message(FATAL_ERROR "Missing \"${expected}\" with ${cpu_count} CPUs:\n${output}\n${errors}")
         endif()

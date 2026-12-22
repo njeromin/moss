@@ -4,6 +4,7 @@
 #include <asm/trap_layout.h>
 #include <core/console.h>
 #include <core/panic.h>
+#include <irq/irq.h>
 #include <sched/sched.h>
 #include <syscall/syscall.h>
 
@@ -126,6 +127,14 @@ void arch_trap_handler(struct trap_frame* tf) {
 
     if (code == 5) {
       arch_timer_handle_interrupt(tf);
+      if (arch_trap_is_usermode(tf)) {
+        sched_preempt();
+      }
+      return;
+    }
+
+    if (code == 9) {
+      irq_handle_external();
       if (arch_trap_is_usermode(tf)) {
         sched_preempt();
       }

@@ -5,6 +5,7 @@
 #include <dma/dma.h>
 #include <ipc/channel.h>
 #include <ipc/notification.h>
+#include <irq/irq.h>
 
 void cap_table_init(struct capability_table* table) {
   if (table == NULL) {
@@ -24,6 +25,8 @@ static void cap_retain(const struct capability* cap) {
     notification_retain(cap->object);
   } else if (cap->type == CAP_TYPE_DMA_CONTEXT) {
     dma_ctx_retain(cap->object);
+  } else if (cap->type == CAP_TYPE_IRQ) {
+    irq_retain(cap->object);
   }
 }
 
@@ -91,6 +94,8 @@ void cap_release(const struct capability* cap) {
     notification_release(cap->object);
   } else if (cap->type == CAP_TYPE_DMA_CONTEXT) {
     dma_ctx_release(cap->object);
+  } else if (cap->type == CAP_TYPE_IRQ) {
+    irq_release(cap->object);
   }
 }
 

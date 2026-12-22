@@ -343,6 +343,39 @@ static inline int sys_notification_wait(uint32_t slot, uint64_t timeout_ns,
   return (int)res;
 }
 
+static inline int sys_irq_range_slice(uint32_t range_slot, uint32_t first,
+                                      uint32_t count, uint32_t out_slot,
+                                      uint32_t* assigned_slot) {
+  long r1 = 0;
+  long res = _syscall4(SYSCALL_IRQ_RANGE_SLICE, (long)range_slot, (long)first,
+                       (long)count, (long)out_slot, &r1);
+  if (res == SYS_OK && assigned_slot != NULL) {
+    *assigned_slot = (uint32_t)r1;
+  }
+  return (int)res;
+}
+
+static inline int sys_irq_create(uint32_t range_slot, uint32_t line,
+                                 uint32_t out_slot, uint32_t* assigned_slot) {
+  long r1 = 0;
+  long res = _syscall3_ret(SYSCALL_IRQ_CREATE, (long)range_slot, (long)line,
+                           (long)out_slot, &r1);
+  if (res == SYS_OK && assigned_slot != NULL) {
+    *assigned_slot = (uint32_t)r1;
+  }
+  return (int)res;
+}
+
+static inline int sys_irq_bind(uint32_t irq_slot, uint32_t notification_slot,
+                               uint64_t bits) {
+  return (int)_syscall3_ret(SYSCALL_IRQ_BIND, (long)irq_slot,
+                            (long)notification_slot, (long)bits, NULL);
+}
+
+static inline int sys_irq_ack(uint32_t irq_slot) {
+  return (int)_syscall2(SYSCALL_IRQ_ACK, (long)irq_slot, 0, NULL);
+}
+
 static inline int sys_object_wait_one(uint32_t obj_slot, uint32_t signals,
                                       uint64_t timeout_ns,
                                       uint32_t* observed_signals) {
