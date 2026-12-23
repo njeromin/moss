@@ -84,10 +84,6 @@ void syscall_handler(size_t syscall_num,
 
     case SYSCALL_EXIT:
       {
-        if ((int)args[0] != 0) {
-          console_log(_CONSOLE_LOG_SUBJECT, "Process exited with status %d.\n",
-                      (int)args[0]);
-        }
         sched_exit((int)args[0]);
         break;
       }
@@ -485,6 +481,7 @@ void syscall_handler(size_t syscall_num,
         }
         struct memory_budget_info info =
             memory_budget_get(((struct process*)cap.object)->budget);
+        struct process_end end = process_get_end(cap.object);
         cap_release(&cap);
         if (args[1] == VSPACE_MEMORY_USED) {
           *ret1 = (trap_register_t)info.used;
@@ -492,6 +489,10 @@ void syscall_handler(size_t syscall_num,
           *ret1 = (trap_register_t)info.reserved;
         } else if (args[1] == VSPACE_MEMORY_LIMIT) {
           *ret1 = (trap_register_t)info.limit;
+        } else if (args[1] == VSPACE_STATE) {
+          *ret1 = (trap_register_t)end.state;
+        } else if (args[1] == VSPACE_EXIT_STATUS) {
+          *ret1 = (trap_register_t)end.status;
         } else {
           *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
         }
@@ -517,7 +518,7 @@ void syscall_handler(size_t syscall_num,
                                   CAP_RIGHT_WRITE, &cap_vspace);
         }
         if (result == SYS_OK) {
-          process_kill(cap_vspace.object);
+          process_kill(cap_vspace.object, VSPACE_DESTROYED);
           cap_release(&cap_vspace);
         }
         *ret0 = (trap_register_t)result;
@@ -863,14 +864,12 @@ void syscall_handler(size_t syscall_num,
         struct capability cap0 = {
             .type = CAP_TYPE_CHANNEL,
             .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_GRANT,
-            .badge = 0,
             .object = ep0,
         };
 
         struct capability cap1 = {
             .type = CAP_TYPE_CHANNEL,
             .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_GRANT,
-            .badge = 0,
             .object = ep1,
         };
 
@@ -1016,23 +1015,62 @@ void syscall_handler(size_t syscall_num,
           break;
         }
 
-        cap_ptr_t received_slots[CHANNEL_MAX_MESSAGE_CAPS] = {0};
-        for (size_t i = 0; i < actual_caps; i++) {
-          int ins_res = cap_table_insert(cnode, CAP_SLOT_ANY, &received_caps[i],
-                                         &received_slots[i]);
-          if (ins_res != SYS_OK) {
-            cap_release(&received_caps[i]);
-          }
-        }
-        // Only fails if another thread has just unmapped it.
-        copy_to_user(&caller_proc->memory_space, user_caps_out, received_slots,
-                     actual_caps * sizeof(received_slots[0]));
+        channel_receive_caps(caller_proc, received_caps, actual_caps,
+                             user_caps_out);
 
         *ret0 = (trap_register_t)SYS_OK;
         if (ret1 != NULL) {
           *ret1 =
               (trap_register_t)(actual_len | (((uint64_t)actual_caps) << 32));
         }
+        break;
+      }
+
+    case SYSCALL_CHANNEL_CALL:
+      {
+        struct channel_call call;
+        cap_ptr_t slots[CHANNEL_MAX_MESSAGE_CAPS];
+        if (cnode == NULL ||
+            !copy_from_user(&caller_proc->memory_space, &call,
+                            (virt_addr_t)args[1], sizeof(call)) ||
+            call.request_cap_count > CHANNEL_MAX_MESSAGE_CAPS ||
+            !copy_from_user(&caller_proc->memory_space, slots,
+                            (virt_addr_t)call.request_caps,
+                            call.request_cap_count * sizeof(slots[0]))) {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+          break;
+        }
+
+        struct capability cap_channel = {0};
+        int result =
+            cap_table_acquire(cnode, (cap_ptr_t)args[0], CAP_TYPE_CHANNEL,
+                              CAP_RIGHT_READ | CAP_RIGHT_WRITE, &cap_channel);
+        if (result != SYS_OK) {
+          cap_channel.type = CAP_TYPE_NONE;
+        }
+        // The caller cannot tell whether a failed call was sent, so it gives up the
+        // capabilities either way.
+        struct capability caps[CHANNEL_MAX_MESSAGE_CAPS];
+        size_t taken = 0;
+        for (size_t i = 0; i < call.request_cap_count; ++i) {
+          int err = cap_table_take(cnode, slots[i], CAP_TYPE_NONE,
+                                   CAP_RIGHT_GRANT, &caps[taken]);
+          if (err == SYS_OK) {
+            ++taken;
+          } else if (result == SYS_OK) {
+            result = err;
+          }
+        }
+        if (result == SYS_OK) {
+          // Only returns if nothing was sent.
+          result = channel_call(cap_channel.object, current, &call, caps,
+                                (uint64_t)args[2]);
+        }
+        for (size_t i = 0; i < taken; ++i) {
+          cap_release(&caps[i]);
+        }
+        cap_release(&cap_channel);
+        *ret0 = (trap_register_t)result;
         break;
       }
 
@@ -1308,6 +1346,7 @@ void syscall_handler(size_t syscall_num,
       }
 
     case SYSCALL_CAP_COPY:
+    case SYSCALL_CAP_MOVE:
       {
         if (cnode == NULL) {
           *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
@@ -1318,7 +1357,6 @@ void syscall_handler(size_t syscall_num,
         cap_ptr_t dest_cnode_slot = (cap_ptr_t)args[1];
         cap_ptr_t dest_slot = (cap_ptr_t)args[2];
         uint8_t rights_mask = (uint8_t)args[3];
-        uint64_t badge = (uint64_t)args[4];
 
         struct capability source_cap;
         int source_res =
@@ -1342,8 +1380,12 @@ void syscall_handler(size_t syscall_num,
         }
 
         cap_ptr_t assigned_slot = 0;
-        int copy_res = cap_table_copy(cnode, src_slot, dest_table, dest_slot,
-                                      rights_mask, badge, &assigned_slot);
+        int copy_res =
+            syscall_num == SYSCALL_CAP_MOVE
+                ? cap_table_move(cnode, src_slot, dest_table, dest_slot,
+                                 &assigned_slot)
+                : cap_table_copy(cnode, src_slot, dest_table, dest_slot,
+                                 rights_mask, &assigned_slot);
         cap_release(&cap_cnode);
         *ret0 = (trap_register_t)copy_res;
         if (ret1 != NULL) {
@@ -1360,7 +1402,7 @@ void syscall_handler(size_t syscall_num,
         }
 
         cap_ptr_t slot = (cap_ptr_t)args[0];
-        if (slot >= cnode->capacity) {
+        if (slot >= CAP_TABLE_MAX_SLOTS) {
           *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
           break;
         }

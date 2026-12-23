@@ -3,6 +3,7 @@
 #include <arch/memory/paging.h>
 #include <asm/trap_layout.h>
 #include <common/cpu_set.h>
+#include <common/syscall.h>
 #include <sync/spinlock.h>
 #include <proc/capabilities.h>
 #include <proc/process.h>
@@ -37,6 +38,7 @@ struct task {
   struct task* next;
 
   enum task_state state;
+  int exit_status;
   uint8_t priority;
   uint32_t time_slice_remaining;
   // Protects the affinity, and choosing a CPU which it allows.
@@ -44,7 +46,8 @@ struct task {
   size_t assigned_cpu;
   struct cpu_set affinity;
   struct task_wait wait;
-  struct task* run_next;  // In a run queue.
+  struct channel_call call;  // While waiting for a reply.
+  struct task* run_next;     // In a run queue.
 
   // Zero once the task has exited and its stack is unmapped.
   virt_addr_t user_stack_base;

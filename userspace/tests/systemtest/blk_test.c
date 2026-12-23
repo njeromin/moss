@@ -195,8 +195,7 @@ static int test_invalid(void) {
       !rejects_message(&no_frame, sizeof(no_frame), CAP_SLOT_NULL) ||
       !rejects_message(&unknown, 7, CAP_SLOT_NULL) ||
       !rejects_message(large, sizeof(large), CAP_SLOT_NULL) ||
-      sys_cap_copy(frame, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, 0, &copy) !=
-          SYS_OK ||
+      sys_cap_copy(frame, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, &copy) != SYS_OK ||
       !rejects_message(&extra, sizeof(extra), copy) ||
       sys_notification_create(CAP_SLOT_ANY, &not_a_frame) != SYS_OK ||
       !rejects_message(&no_frame, sizeof(no_frame), not_a_frame)) {

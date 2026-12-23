@@ -25,14 +25,12 @@ static int grant_pci_lines(const struct program* pcid, const void* dtb) {
     return SYS_OK;  // The kernel has no controller.
   }
   if (err == SYS_OK) {
-    err = program_grant(pcid, lines, CAP_SLOT_IRQ_LINES);
-    sys_cap_delete(lines);
+    err = program_give(pcid, lines, CAP_SLOT_IRQ_LINES);
   }
   return err;
 }
 
-static int grant_pcid(const struct program* pcid, const void* dtb,
-                      uint32_t devices) {
+static int grant_pcid(const struct program* pcid, const void* dtb) {
   const uint32_t slots[] = {CAP_SLOT_PCI_CONFIG, CAP_SLOT_PCI_MEMORY,
                             CAP_SLOT_PCI_BRIDGE, CAP_SLOT_DEVICE_TREE,
                             CAP_SLOT_INITRAMFS};
@@ -42,19 +40,24 @@ static int grant_pcid(const struct program* pcid, const void* dtb,
       return err;
     }
   }
-  int err = program_grant(pcid, devices, PCID_SLOT_DEVICES);
-  return err == SYS_OK ? grant_pci_lines(pcid, dtb) : err;
+  return grant_pci_lines(pcid, dtb);
 }
 
+// Takes over the channel for reporting devices, even if it fails.
 static int start(const struct cpio_file* file, const void* dtb,
                  uint32_t devices) {
   struct program pcid;
   int err = program_load(file->data, file->size, PCID_MEMORY_RESERVED,
                          PCID_MEMORY_LIMIT, &pcid);
   if (err != SYS_OK) {
+    sys_cap_delete(devices);
     return err;
   }
-  err = grant_pcid(&pcid, dtb, devices);
+  // Only pcid has it, so its closing shows when pcid has finished.
+  err = program_give(&pcid, devices, PCID_SLOT_DEVICES);
+  if (err == SYS_OK) {
+    err = grant_pcid(&pcid, dtb);
+  }
   if (err != SYS_OK) {
     program_destroy(&pcid);
     return err;
@@ -74,8 +77,6 @@ int pci_start(const void* dtb, const struct cpio_file* pcid,
       sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, devices, &pcid_end);
   if (err == SYS_OK) {
     err = start(pcid, dtb, pcid_end);
-    // Only pcid keeps it, to show when it has finished.
-    sys_cap_delete(pcid_end);
     if (err != SYS_OK) {
       sys_cap_delete(*devices);
     }

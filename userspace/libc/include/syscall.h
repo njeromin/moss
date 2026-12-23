@@ -339,10 +339,21 @@ static inline int sys_cnode_create(uint32_t vspace_slot, uint32_t out_slot,
 
 static inline int sys_cap_copy(uint32_t src_slot, uint32_t dest_cnode_slot,
                                uint32_t dest_slot, uint8_t rights_mask,
-                               uint64_t badge, uint32_t* assigned_slot) {
+                               uint32_t* assigned_slot) {
   long r1 = 0;
-  long res = _syscall5(SYSCALL_CAP_COPY, (long)src_slot, (long)dest_cnode_slot,
-                       (long)dest_slot, (long)rights_mask, (long)badge, &r1);
+  long res = _syscall4(SYSCALL_CAP_COPY, (long)src_slot, (long)dest_cnode_slot,
+                       (long)dest_slot, (long)rights_mask, &r1);
+  if (res == SYS_OK && assigned_slot != NULL) {
+    *assigned_slot = (uint32_t)r1;
+  }
+  return (int)res;
+}
+
+static inline int sys_cap_move(uint32_t src_slot, uint32_t dest_cnode_slot,
+                               uint32_t dest_slot, uint32_t* assigned_slot) {
+  long r1 = 0;
+  long res = _syscall3_ret(SYSCALL_CAP_MOVE, (long)src_slot,
+                           (long)dest_cnode_slot, (long)dest_slot, &r1);
   if (res == SYS_OK && assigned_slot != NULL) {
     *assigned_slot = (uint32_t)r1;
   }
@@ -390,6 +401,22 @@ static inline int sys_channel_read(uint32_t channel_slot, void* data_out,
   }
   if (actual_caps != NULL) {
     *actual_caps = (size_t)((r1 >> 32) & 0xffffffff);
+  }
+  return (int)res;
+}
+
+static inline int sys_channel_call(uint32_t channel_slot,
+                                   const struct channel_call* call,
+                                   uint64_t timeout_ns, size_t* reply_size,
+                                   size_t* reply_cap_count) {
+  long r1 = 0;
+  long res = _syscall3_ret(SYSCALL_CHANNEL_CALL, (long)channel_slot, (long)call,
+                           (long)timeout_ns, &r1);
+  if (reply_size != NULL) {
+    *reply_size = (size_t)(r1 & 0xffffffff);
+  }
+  if (reply_cap_count != NULL) {
+    *reply_cap_count = (size_t)((r1 >> 32) & 0xffffffff);
   }
   return (int)res;
 }

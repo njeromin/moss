@@ -5,8 +5,10 @@
 #include <stdint.h>
 #include <fsd/protocol.h>
 
-// Leaves capability slots for the filesystem and for receiving messages.
-#define FSD_SERVER_MAX_CONNECTIONS 48
+// Limits the memory which clients can make the server use.
+#define FSD_SERVER_MAX_CONNECTIONS 4096
+// Connections share the bits of the server's notification.
+#define FSD_SERVER_GROUPS 64
 
 // Backend filesystem operations interface to be implemented by filesystem drivers (e.g. ext2d, ramfsd)
 // Operations may be NULL. Without write, the filesystem is read-only.
@@ -53,12 +55,23 @@ struct fsd_ops {
   void (*release_node)(void* fs_ctx, void* node);
 };
 
-// Internal connection representation
+// Whoever uses a connection and those opened through it, up to any which start
+// another client. That one can have half as many connections, which count towards
+// this client too. So nobody can use up all of what whoever let them in may have.
+struct fsd_client {
+  struct fsd_client* parent;
+  size_t connections;  // Includes those of clients below. Freed at zero.
+  size_t limit;
+};
+
 struct fsd_connection {
+  struct fsd_connection* next;  // In the same group.
+  struct fsd_connection* prev;
+  size_t group;
+  struct fsd_client* client;
   uint32_t channel_slot;
   void* node;
   bool is_dir;
-  bool active;
   bool failed;  // A reply could not be sent, so close it.
 };
 
@@ -66,24 +79,17 @@ struct fsd_connection {
 struct fsd_server {
   const struct fsd_ops* ops;
   void* fs_ctx;
-  struct fsd_connection connections[FSD_SERVER_MAX_CONNECTIONS];
+  struct fsd_connection* groups[FSD_SERVER_GROUPS];
+  size_t group_sizes[FSD_SERVER_GROUPS];
   size_t active_connections;
-  uint32_t wake;     // Notification with one bit for each connection.
-  uint64_t pending;  // Connections which may have messages.
+  uint32_t wake;     // Notification with one bit for each group.
+  uint64_t pending;  // Groups which may have messages.
   bool should_terminate;
 };
 
 // Initialise the server with operations, context, and the initial root channel + root node
 int fsd_server_init(struct fsd_server* server, const struct fsd_ops* ops,
                     void* fs_ctx, uint32_t root_channel_slot, void* root_node);
-
-// Register a new connection endpoint bound to a specific node. On success, the
-// server takes over the capability and one reference to the node.
-int fsd_server_add_connection(struct fsd_server* server, uint32_t channel_slot,
-                              void* node, bool is_dir);
-
-// Close and release an active connection by its slot index
-void fsd_server_close_connection(struct fsd_server* server, size_t index);
 
 // Handle at most one message from each connection, sleeping for up to timeout_ns
 // if there are none.

@@ -88,7 +88,7 @@ static void use_pci(const void* dtb) {
   }
 }
 
-static int start_shell(const struct cpio_file* shell, uint32_t serial,
+static int start_shell(const struct cpio_file* shell, uint32_t control,
                        uint32_t* ended) {
   static const char* const arguments[] = {"shell"};
   struct program program;
@@ -97,30 +97,32 @@ static int start_shell(const struct cpio_file* shell, uint32_t serial,
   if (err != SYS_OK) {
     return err;
   }
-  // Its own channel, in case it stops while waiting for an answer.
+  uint32_t serial;
+  err = serial_connect(control, &serial);
+  if (err != SYS_OK) {
+    program_destroy(&program);
+    return err;
+  }
   uint32_t directory = CAP_SLOT_NULL;
   if (root != CAP_SLOT_NULL &&
-      fsd_client_open(root, "/", FSD_OPEN_DIRECTORY, &directory, NULL) !=
-          FSD_SUCCESS) {
+      fsd_client_open(root, "/", FSD_OPEN_DIRECTORY | FSD_OPEN_NEW_CLIENT,
+                      &directory, NULL) != FSD_SUCCESS) {
     log_line("initd: cannot open the root directory");
     directory = CAP_SLOT_NULL;
   }
-  err = program_start_console(&program, serial, directory, arguments, 1, ended);
-  if (directory != CAP_SLOT_NULL) {
-    sys_cap_delete(directory);
-  }
-  return err;
+  return program_start_console(&program, serial, directory, arguments, 1,
+                               ended);
 }
 
 // Keep a shell running for as long as there is a serial port.
-static void use_shell(uint32_t serial) {
+static void use_shell(uint32_t control) {
   struct cpio_file shell;
   if (!find_program("shell", &shell)) {
     return;
   }
   do {
     uint32_t ended;
-    int err = start_shell(&shell, serial, &ended);
+    int err = start_shell(&shell, control, &ended);
     if (err != SYS_OK) {
       log_line("initd: cannot start the shell (error -%u)", (unsigned)-err);
       return;
@@ -128,7 +130,7 @@ static void use_shell(uint32_t serial) {
     sys_object_wait_one(ended, SIGNAL_PEER_CLOSED, TIMEOUT_FOREVER, NULL);
     sys_cap_delete(ended);
     log_line("initd: shell has stopped");
-  } while (sys_object_wait_one(serial, SIGNAL_PEER_CLOSED, RESTART_DELAY_NS,
+  } while (sys_object_wait_one(control, SIGNAL_PEER_CLOSED, RESTART_DELAY_NS,
                                NULL) == SYS_ERR_TIMED_OUT);
   log_line("initd: serial port driver has stopped");
 }
@@ -138,13 +140,13 @@ static void use_serial(const void* dtb) {
   if (!find_program("ns16550d", &driver)) {
     return;
   }
-  uint32_t serial;
-  int err = serial_start(dtb, &driver, &serial);
+  uint32_t control;
+  int err = serial_start(dtb, &driver, &control);
   if (err != SYS_OK) {
     log_line("initd: cannot use a serial port (error -%u)", (unsigned)-err);
     return;
   }
-  use_shell(serial);
+  use_shell(control);
 }
 
 int main(void) {

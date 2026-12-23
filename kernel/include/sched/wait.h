@@ -47,6 +47,12 @@ void wait_wake_all(struct wait_queue* queue, uint32_t signals, int result,
 // Wake the oldest waiter, whatever its signals. Returns false if there is none.
 bool wait_wake_one(struct wait_queue* queue, int result, uint64_t value);
 
+// Take the waiter with exactly these signals out of the queue, without waking it.
+// Returns NULL if there is none. It stays blocked, even if its process is dying,
+// until it is passed to wait_resume.
+struct task* wait_claim(struct wait_queue* queue, uint32_t signals);
+void wait_resume(struct task* task, int result, uint64_t value);
+
 // Wake a task so that it exits, as its process is dying. Returns false if it is
 // not blocked.
 bool wait_cancel(struct task* task);

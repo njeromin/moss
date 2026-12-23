@@ -38,30 +38,29 @@ enum blk_status {
 };
 
 struct blk_request {
-  uint64_t id;  // Chosen by the client and returned in the reply.
+  // Chosen by the client and returned in the reply, as for SYSCALL_CHANNEL_CALL.
+  uint32_t id;
   uint32_t operation;
   uint32_t buffer;
+  uint32_t length;  // In bytes, up to the disk's max_transfer.
   // Transfers cover whole blocks of the disk, so both the position and the
   // length must be multiples of its block size.
   uint64_t sector;
   uint64_t offset;  // Within the buffer, in bytes.
-  uint32_t length;  // In bytes, up to the disk's max_transfer.
-  uint32_t reserved;
 };
 
 #define BLK_INFO_READ_ONLY (1u << 0)
 
 struct blk_reply {
-  uint64_t id;
+  uint32_t id;
   int32_t status;
   uint32_t buffer;  // For BLK_OP_ATTACH.
   // The rest is for BLK_OP_INFO.
-  uint64_t sectors;
   uint32_t flags;
+  uint64_t sectors;
   uint32_t block_size;    // In bytes, a multiple of the sector size.
   uint32_t max_transfer;  // In bytes, a multiple of the block size.
-  uint32_t reserved;
 };
 
-_Static_assert(sizeof(struct blk_request) == 40, "no padding");
-_Static_assert(sizeof(struct blk_reply) == 40, "no padding");
+_Static_assert(sizeof(struct blk_request) == 32, "no padding");
+_Static_assert(sizeof(struct blk_reply) == 32, "no padding");

@@ -6,6 +6,8 @@
 #include <memory/budget.h>
 #include <memory/pmm.h>
 #include <memory/user_copy.h>
+#include <proc/process.h>
+#include <proc/task.h>
 
 static struct budget_cache channel_cache;
 static struct budget_cache message_cache;
@@ -73,6 +75,23 @@ void channel_endpoint_retain(struct channel_endpoint* ep) {
   spin_unlock_irqrestore(&ep->channel->lock, irq);
 }
 
+// End waits by threads which can no longer use this end.
+static void wake_holders(struct channel_endpoint* ep) {
+  wait_wake_all(&ep->waiters, UINT32_MAX, SYS_ERR_INVALID_CAP, 0);
+  wait_wake_all(&ep->callers, UINT32_MAX, SYS_ERR_INVALID_CAP, 0);
+}
+
+void channel_endpoint_detach(struct channel_endpoint* ep) {
+  bool irq = spin_lock_irqsave(&ep->channel->lock);
+  struct notification* notification = ep->notification;
+  ep->notification = NULL;
+  wake_holders(ep);
+  spin_unlock_irqrestore(&ep->channel->lock, irq);
+  if (notification != NULL) {
+    notification_release(notification);
+  }
+}
+
 // Drop a reference. If it was the last, close the endpoint and return its unread
 // messages, which the caller must discard.
 static struct channel_message* drop_reference(struct channel_endpoint* ep) {
@@ -85,12 +104,13 @@ static struct channel_message* drop_reference(struct channel_endpoint* ep) {
   struct channel_message* messages = ep->msg_head;
   struct notification* notification = ep->notification;
   // Other threads may still be waiting on a capability which has been deleted.
-  wait_wake_all(&ep->waiters, UINT32_MAX, SYS_ERR_INVALID_CAP, 0);
+  wake_holders(ep);
   struct channel_endpoint* peer = peer_of(ep);
   bool last = !is_open(peer);
   if (!last) {
     peer->signals &= ~SIGNAL_WRITABLE;
     raise_signals(peer, SIGNAL_PEER_CLOSED);
+    wait_wake_all(&peer->callers, UINT32_MAX, SYS_ERR_PEER_CLOSED, 0);
   }
   spin_unlock_irqrestore(&channel->lock, irq);
 
@@ -129,20 +149,18 @@ void channel_endpoint_release(struct channel_endpoint* ep) {
   }
 }
 
-int channel_write(struct channel_endpoint* ep, struct user_space* space,
-                  virt_addr_t user_data, size_t data_len,
-                  struct capability* transferred_caps, size_t num_caps) {
-  if (ep == NULL || data_len > CHANNEL_MAX_MESSAGE_BYTES ||
-      num_caps > CHANNEL_MAX_MESSAGE_CAPS ||
-      (num_caps > 0 && transferred_caps == NULL)) {
+// Create a message with the sender's data, which its process pays for.
+static int create_message(struct channel_endpoint* peer,
+                          struct user_space* space, virt_addr_t user_data,
+                          size_t data_len, const struct capability* caps,
+                          size_t num_caps, struct channel_message** out) {
+  if (data_len > CHANNEL_MAX_MESSAGE_BYTES ||
+      num_caps > CHANNEL_MAX_MESSAGE_CAPS) {
     return SYS_ERR_INVALID_ARG;
   }
-
-  struct channel_endpoint* peer = peer_of(ep);
   for (size_t i = 0; i < num_caps; ++i) {
     // The unread message would keep the end which it is queued on open forever.
-    if (transferred_caps[i].type == CAP_TYPE_CHANNEL &&
-        transferred_caps[i].object == peer) {
+    if (caps[i].type == CAP_TYPE_CHANNEL && caps[i].object == peer) {
       return SYS_ERR_INVALID_ARG;
     }
   }
@@ -172,33 +190,167 @@ int channel_write(struct channel_endpoint* ep, struct user_space* space,
     msg->num_bytes = data_len;
   }
   msg->num_caps = num_caps;
-  for (size_t i = 0; i < num_caps; i++) {
-    msg->caps[i] = transferred_caps[i];
+  for (size_t i = 0; i < num_caps; ++i) {
+    msg->caps[i] = caps[i];
+  }
+  *out = msg;
+  return SYS_OK;
+}
+
+// Queue a message at an end, if it is open and has room. Call with the channel
+// locked.
+static int enqueue(struct channel_endpoint* ep, struct channel_message* msg) {
+  if (!is_open(ep)) {
+    return SYS_ERR_PEER_CLOSED;
+  }
+  if (ep->message_count >= CHANNEL_MAX_QUEUE_DEPTH) {
+    return SYS_ERR_WOULD_BLOCK;
+  }
+  if (ep->msg_tail != NULL) {
+    ep->msg_tail->next = msg;
+  } else {
+    ep->msg_head = msg;
+  }
+  ep->msg_tail = msg;
+  if (++ep->message_count == CHANNEL_MAX_QUEUE_DEPTH) {
+    peer_of(ep)->signals &= ~SIGNAL_WRITABLE;
+  }
+  raise_signals(ep, SIGNAL_READABLE);
+  return SYS_OK;
+}
+
+static void discard_message(struct channel_message* msg) {
+  for (size_t i = 0; i < msg->num_caps; ++i) {
+    cap_release(&msg->caps[i]);
+  }
+  free_message(msg);
+}
+
+void channel_receive_caps(struct process* proc, const struct capability* caps,
+                          size_t count, virt_addr_t user_slots) {
+  cap_ptr_t slots[CHANNEL_MAX_MESSAGE_CAPS] = {0};
+  for (size_t i = 0; i < count; ++i) {
+    if (caps[i].type == CAP_TYPE_CHANNEL) {
+      channel_endpoint_detach(caps[i].object);
+    }
+    if (cap_table_insert(&proc->capabilities, CAP_SLOT_ANY, &caps[i],
+                         &slots[i]) != SYS_OK) {
+      cap_release(&caps[i]);
+    }
+  }
+  // Only fails if another thread has just unmapped it.
+  copy_to_user(&proc->memory_space, user_slots, slots,
+               count * sizeof(slots[0]));
+}
+
+// Hand a reply straight to the task which called, and let it continue. It has been
+// claimed, so it cannot run or exit meanwhile.
+static void deliver_reply(struct task* task, struct channel_message* msg) {
+  const struct channel_call* call = &task->call;
+  struct process* proc = task->process;
+  uint64_t sizes = msg->num_bytes | ((uint64_t)msg->num_caps << 32);
+  int result = SYS_OK;
+  if (msg->num_bytes > call->reply_capacity ||
+      msg->num_caps > call->reply_cap_capacity) {
+    result = SYS_ERR_BUFFER_TOO_SMALL;
+  } else if (!copy_to_user(&proc->memory_space, (virt_addr_t)call->reply,
+                           msg->data, msg->num_bytes)) {
+    result = SYS_ERR_INVALID_ARG;
+  }
+  if (result == SYS_OK) {
+    channel_receive_caps(proc, msg->caps, msg->num_caps,
+                         (virt_addr_t)call->reply_caps);
+    free_message(msg);
+  } else {
+    discard_message(msg);
+  }
+  wait_resume(task, result, sizes);
+}
+
+int channel_write(struct channel_endpoint* ep, struct user_space* space,
+                  virt_addr_t user_data, size_t data_len,
+                  struct capability* transferred_caps, size_t num_caps) {
+  struct channel_endpoint* peer = peer_of(ep);
+  struct channel_message* msg;
+  int result = create_message(peer, space, user_data, data_len,
+                              transferred_caps, num_caps, &msg);
+  if (result != SYS_OK) {
+    return result;
+  }
+  uint32_t id = 0;
+  if (data_len >= sizeof(id)) {
+    memory_copy(&id, msg->data, sizeof(id));
+  }
+
+  struct channel* channel = ep->channel;
+  struct task* caller = NULL;
+  bool irq = spin_lock_irqsave(&channel->lock);
+  // Requests with such an ID come from channel_call, so this is not one.
+  bool is_reply =
+      is_open(peer) && peer->has_called && (id & CHANNEL_CALL_ID) != 0;
+  if (is_reply) {
+    caller = wait_claim(&peer->callers, id);
+  } else {
+    result = enqueue(peer, msg);
+  }
+  spin_unlock_irqrestore(&channel->lock, irq);
+
+  if (caller != NULL) {
+    deliver_reply(caller, msg);
+  } else if (is_reply) {
+    discard_message(msg);  // The caller has stopped waiting.
+  } else if (result != SYS_OK) {
+    free_message(msg);
+  }
+  return result;
+}
+
+static void release_waited(void* object) {
+  channel_endpoint_release(object);
+}
+
+int channel_call(struct channel_endpoint* ep, struct task* task,
+                 const struct channel_call* call, struct capability* caps,
+                 uint64_t timeout_ns) {
+  struct user_space* space = &task->process->memory_space;
+  task->call = *call;
+  if (task->call.reply_capacity > CHANNEL_MAX_MESSAGE_BYTES) {
+    task->call.reply_capacity = CHANNEL_MAX_MESSAGE_BYTES;
+  }
+  if (task->call.reply_cap_capacity > CHANNEL_MAX_MESSAGE_CAPS) {
+    task->call.reply_cap_capacity = CHANNEL_MAX_MESSAGE_CAPS;
+  }
+  uint32_t id;
+  // Check the buffers before sending, as the reply cannot be asked for again.
+  if (call->request_size < sizeof(id) ||
+      !user_is_writable(space, (virt_addr_t)task->call.reply,
+                        task->call.reply_capacity) ||
+      !user_is_writable(space, (virt_addr_t)task->call.reply_caps,
+                        task->call.reply_cap_capacity * sizeof(cap_ptr_t))) {
+    return SYS_ERR_INVALID_ARG;
+  }
+  struct channel_endpoint* peer = peer_of(ep);
+  struct channel_message* msg;
+  int result =
+      create_message(peer, space, (virt_addr_t)call->request,
+                     call->request_size, caps, call->request_cap_count, &msg);
+  if (result != SYS_OK) {
+    return result;
   }
 
   struct channel* channel = ep->channel;
   bool irq = spin_lock_irqsave(&channel->lock);
-  int result = !is_open(peer) ? SYS_ERR_PEER_CLOSED
-               : peer->message_count >= CHANNEL_MAX_QUEUE_DEPTH
-                   ? SYS_ERR_WOULD_BLOCK
-                   : SYS_OK;
+  id = CHANNEL_CALL_ID | ep->next_call;
+  memory_copy(msg->data, &id, sizeof(id));
+  result = enqueue(peer, msg);
   if (result == SYS_OK) {
-    if (peer->msg_tail != NULL) {
-      peer->msg_tail->next = msg;
-    } else {
-      peer->msg_head = msg;
-    }
-    peer->msg_tail = msg;
-    if (++peer->message_count == CHANNEL_MAX_QUEUE_DEPTH) {
-      ep->signals &= ~SIGNAL_WRITABLE;
-    }
-    raise_signals(peer, SIGNAL_READABLE);
+    ++ep->next_call;
+    ep->has_called = true;
+    wait_block(&ep->callers, id, timeout_ns, &channel->lock, release_waited,
+               ep);
   }
   spin_unlock_irqrestore(&channel->lock, irq);
-
-  if (result != SYS_OK) {
-    free_message(msg);
-  }
+  free_message(msg);
   return result;
 }
 
@@ -246,10 +398,6 @@ int channel_read(struct channel_endpoint* ep, struct user_space* space,
   }
   free_message(msg);
   return SYS_OK;
-}
-
-static void release_waited(void* object) {
-  channel_endpoint_release(object);
 }
 
 int channel_wait_one(struct channel_endpoint* ep, uint32_t interested_signals,

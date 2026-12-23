@@ -165,8 +165,19 @@ def test_programs(m):
     m.until(b"some keys\r")
     m.send(b"q")
     expect(m.until(b"/ $ "), b"q\r\n")
-    if b"crashed" not in m.run(b"testconsole crash"):
+    # The kernel shares the port, so its message may be mixed with what is typed.
+    m.send(b"testconsole crash\r")
+    output = iter(m.until(b"/ $ "))
+    if not all(byte in output for byte in b"crashed: Store/AMO page fault"):
         raise Failure("the crash is not shown")
+    m.send(b"testconsole crash\r")
+    output = m.until(b"/ $ ")
+    if not output.endswith(b"testconsole: crashed\r\n"):
+        raise Failure(f"the shell does not show the crash: {output!r}")
+    for _ in range(20):
+        expect(m.run(b"testconsole fail"),
+               b"failing\ntestconsole: exited with status -12\n")
+    expect(m.run(b"testconsole"), b"testconsole: exited with status 1\n")
 
 
 def test_stopping(m):

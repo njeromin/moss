@@ -29,11 +29,22 @@
 #define MEMORY_UNLIMITED SIZE_MAX
 #define SYSCALL_VSPACE_DESTROY 0x11
 #define SYSCALL_VSPACE_INFO 0x19
-// SYSCALL_VSPACE_INFO fields, in bytes. The memory used includes what is counted for
-// processes which it created.
+// SYSCALL_VSPACE_INFO fields. Memory is in bytes, and what is used includes what is
+// counted for processes which it created.
 #define VSPACE_MEMORY_USED 0
 #define VSPACE_MEMORY_RESERVED 1
 #define VSPACE_MEMORY_LIMIT 2
+// Whether and how it has ended, one of the values below. This is known before
+// anything it owns is released, such as its channels, and never changes again.
+#define VSPACE_STATE 3
+// What the last of its tasks passed to SYSCALL_EXIT, as an int. Zero unless the state
+// is VSPACE_EXITED.
+#define VSPACE_EXIT_STATUS 4
+
+#define VSPACE_ALIVE 0  // Or not started yet.
+#define VSPACE_EXITED 1
+#define VSPACE_CRASHED 2
+#define VSPACE_DESTROYED 3
 // Map part of a frame or memory range, given as an offset and size in whole
 // pages. Returns the address, which the kernel picks if VADDR_ANY is given.
 #define SYSCALL_VSPACE_MAP 0x12
@@ -87,7 +98,18 @@
 #define SYSCALL_CHANNEL_CREATE 0x30
 #define SYSCALL_CHANNEL_WRITE 0x31
 #define SYSCALL_CHANNEL_READ 0x32
+// Send a request, given as a struct channel_call, and wait for the reply to it.
+// Threads can share a channel for this, as each gets the reply to its own request.
+//
+// Messages must then start with an ID of 32 bits. The kernel chooses that of the
+// request, with CHANNEL_CALL_ID set, and the reply must have the same one. Replies
+// which come after the call has timed out are discarded. Requests sent in other
+// ways can be mixed with calls if their IDs do not have CHANNEL_CALL_ID set.
+//
+// Fails with SYS_ERR_WOULD_BLOCK if the channel is full. The capabilities to send are
+// given up even if this fails.
 #define SYSCALL_CHANNEL_CALL 0x33
+#define CHANNEL_CALL_ID 0x80000000u
 #define SYSCALL_OBJECT_WAIT_ONE 0x34
 // Set bits in a notification whenever a channel raises one of the given signals,
 // or at once if one is already active. Replaces the endpoint's previous binding.
@@ -97,6 +119,18 @@
 #define CHANNEL_MAX_MESSAGE_BYTES 4096
 #define CHANNEL_MAX_MESSAGE_CAPS 8
 
+struct channel_call {
+  const void* request;
+  size_t request_size;
+  const uint32_t* request_caps;
+  size_t request_cap_count;
+  // May be the same buffer as the request. A reply which does not fit is lost.
+  void* reply;
+  size_t reply_capacity;
+  uint32_t* reply_caps;
+  size_t reply_cap_capacity;
+};
+
 // Signals
 #define SIGNAL_NONE 0u
 #define SIGNAL_READABLE (1u << 0)
@@ -105,8 +139,13 @@
 
 // Capability Management Syscalls
 #define SYSCALL_CNODE_CREATE 0x40
+// Channels cannot be copied, since only one holder can receive each message. Ask
+// whoever is at the other end for another channel instead.
 #define SYSCALL_CAP_COPY 0x41
 #define SYSCALL_CAP_DELETE 0x42
+// Give a capability away, or move it to another slot. For a channel, this removes
+// its binding and ends any waits and calls on it.
+#define SYSCALL_CAP_MOVE 0x43
 
 // DMA Syscalls
 // Let a device read (PROT_READ) or write (PROT_WRITE) part of a frame, for which

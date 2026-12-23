@@ -55,8 +55,7 @@ static int test_lifetime(void) {
   }
   *word(first) = PATTERN;
   // Held only by a copy, then only by a mapping, then only by a capability.
-  if (sys_cap_copy(frame, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, 0, &copy) !=
-          SYS_OK ||
+  if (sys_cap_copy(frame, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, &copy) != SYS_OK ||
       unmap(first, 1) != SYS_OK || sys_cap_delete(frame) != SYS_OK ||
       !scribble() || map(copy, second, READ_WRITE) != SYS_OK ||
       *word(second) != PATTERN) {
@@ -73,7 +72,7 @@ static int test_sharing(void) {
   uint32_t frame;
   uint32_t read_only;
   if (sys_frame_alloc(2, CAP_SLOT_ANY, &frame) != SYS_OK ||
-      sys_cap_copy(frame, CAP_SLOT_CNODE, CAP_SLOT_ANY, 1, 0, &read_only) !=
+      sys_cap_copy(frame, CAP_SLOT_CNODE, CAP_SLOT_ANY, 1, &read_only) !=
           SYS_OK ||
       map(frame, first, READ_WRITE) != SYS_OK ||
       map(read_only, second, READ_WRITE) != SYS_ERR_RIGHTS ||
@@ -117,7 +116,7 @@ static int test_transfer(void) {
       map(frame, first, READ_WRITE) != SYS_OK ||
       sys_vspace_create(0, MEMORY_UNLIMITED, CAP_SLOT_ANY, &vspace) != SYS_OK ||
       sys_cnode_create(vspace, CAP_SLOT_ANY, &cnode) != SYS_OK ||
-      sys_cap_copy(frame, cnode, CAP_SLOT_ANY, 0, 0, NULL) != SYS_OK ||
+      sys_cap_copy(frame, cnode, CAP_SLOT_ANY, 0, NULL) != SYS_OK ||
       sys_vspace_map(vspace, frame, first, 0, MAP_TO_END, PROT_READ, NULL) !=
           SYS_OK) {
     return 8;
@@ -130,8 +129,7 @@ static int test_transfer(void) {
   }
   if (sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, &end, &peer) !=
           SYS_OK ||
-      sys_cap_copy(frame, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, 0, &copy) !=
-          SYS_OK ||
+      sys_cap_copy(frame, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, &copy) != SYS_OK ||
       sys_channel_write(end, NULL, 0, &copy, 1) != SYS_OK) {
     return 10;
   }
@@ -196,7 +194,7 @@ static int test_parts(void) {
   }
 
   // A slice has the rights of its frame, and keeps the memory allocated.
-  if (sys_cap_copy(slice, CAP_SLOT_CNODE, CAP_SLOT_ANY, 1, 0, &read_only) !=
+  if (sys_cap_copy(slice, CAP_SLOT_CNODE, CAP_SLOT_ANY, 1, &read_only) !=
           SYS_OK ||
       sys_cap_delete(slice) != SYS_OK ||
       sys_frame_slice(read_only, 0, FRAME_SIZE, CAP_SLOT_ANY, &slice) !=

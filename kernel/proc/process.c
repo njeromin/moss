@@ -89,9 +89,19 @@ void process_teardown(struct process* proc) {
   memory_budget_close(proc->budget);
 }
 
-void process_kill(struct process* proc) {
+struct process_end process_get_end(struct process* proc) {
+  bool irq = spin_lock_irqsave(&proc->lock);
+  struct process_end end = {.state = proc->state, .status = proc->exit_status};
+  spin_unlock_irqrestore(&proc->lock, irq);
+  return end;
+}
+
+void process_kill(struct process* proc, uint32_t state) {
   bool irq = spin_lock_irqsave(&proc->lock);
   bool first = !proc->dying;
+  if (first) {
+    proc->state = state;
+  }
   __atomic_store_n(&proc->dying, true, __ATOMIC_RELEASE);
   for (struct task* task = proc->tasks; task != NULL; task = task->next) {
     // A task which blocks from now on notices by itself.

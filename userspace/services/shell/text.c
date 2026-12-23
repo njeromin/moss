@@ -92,3 +92,21 @@ int text_resolve(const char* directory, const char* path, char* result,
   result[length] = '\0';
   return 0;
 }
+
+void text_exit_status(int status, char result[TEXT_STATUS_SIZE]) {
+  strlcpy(result, "exited with status ", TEXT_STATUS_SIZE);
+  char digits[12];
+  size_t at = sizeof(digits) - 1;
+  digits[at] = '\0';
+  // Unsigned, as the lowest number has no positive counterpart.
+  unsigned rest = status < 0 ? 0u - (unsigned)status : (unsigned)status;
+  do {
+    digits[--at] = (char)('0' + rest % 10);
+    rest /= 10;
+  } while (rest != 0);
+  if (status < 0) {
+    digits[--at] = '-';
+  }
+  strlcpy(result + strlen(result), &digits[at],
+          TEXT_STATUS_SIZE - strlen(result));
+}

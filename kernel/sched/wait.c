@@ -92,7 +92,7 @@ static void remove_timeout(struct task_wait* wait) {
   update_next_deadline(list);
 }
 
-static void wake(struct task* task, int result, uint64_t value) {
+static void leave_queue(struct task* task) {
   struct task_wait* wait = &task->wait;
   if (wait->prev != NULL) {
     wait->prev->wait.next = wait->next;
@@ -106,8 +106,16 @@ static void wake(struct task* task, int result, uint64_t value) {
   }
   wait->queue = NULL;
   remove_timeout(wait);
+}
+
+void wait_resume(struct task* task, int result, uint64_t value) {
   arch_user_context_set_results(task->trap_frame, (uintptr_t)result, value);
   sched_schedule(task);
+}
+
+static void wake(struct task* task, int result, uint64_t value) {
+  leave_queue(task);
+  wait_resume(task, result, value);
 }
 
 _Noreturn void wait_block(struct wait_queue* queue, uint32_t signals,
@@ -165,6 +173,19 @@ bool wait_wake_one(struct wait_queue* queue, int result, uint64_t value) {
   }
   spin_unlock_irqrestore(&wait_lock, irq);
   return task != NULL;
+}
+
+struct task* wait_claim(struct wait_queue* queue, uint32_t signals) {
+  bool irq = spin_lock_irqsave(&wait_lock);
+  struct task* task = queue->head;
+  while (task != NULL && task->wait.signals != signals) {
+    task = task->wait.next;
+  }
+  if (task != NULL) {
+    leave_queue(task);
+  }
+  spin_unlock_irqrestore(&wait_lock, irq);
+  return task;
 }
 
 bool wait_cancel(struct task* task) {

@@ -82,6 +82,9 @@ int main(void) {
       }
       print(line);
     }
+  } else if (strcmp(action, "fail") == 0) {
+    print("failing");
+    return -12;
   } else if (strcmp(action, "crash") == 0) {
     *(volatile unsigned*)16 = 0;
   } else if (strcmp(action, "hide") == 0) {

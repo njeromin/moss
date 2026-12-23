@@ -27,14 +27,14 @@ static bool start_child(const void* elf, size_t elf_size, uint8_t action,
   struct program loaded;
   uint32_t end;
   if (program_load(elf, elf_size, 0, MEMORY_UNLIMITED, &loaded) != SYS_OK ||
-      sys_cap_copy(loaded.vspace, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, 0,
+      sys_cap_copy(loaded.vspace, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0,
                    &child->vspace) != SYS_OK ||
-      sys_cap_copy(loaded.cnode, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, 0,
+      sys_cap_copy(loaded.cnode, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0,
                    &child->cnode) != SYS_OK ||
       sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, control, &end) !=
           SYS_OK ||
-      program_grant(&loaded, end, TESTCHILD_SLOT_CONTROL) != SYS_OK ||
-      sys_cap_delete(end) != SYS_OK || program_start(&loaded) != SYS_OK ||
+      program_give(&loaded, end, TESTCHILD_SLOT_CONTROL) != SYS_OK ||
+      program_start(&loaded) != SYS_OK ||
       sys_channel_write(*control, request, sizeof(request), NULL, 0) !=
           SYS_OK) {
     return false;
@@ -56,11 +56,37 @@ static bool is_ended(const struct program* child) {
   return sys_frame_alloc(1, CAP_SLOT_ANY, &frame) == SYS_OK &&
          sys_vspace_map(child->vspace, frame, VADDR_ANY, 0, MAP_TO_END,
                         PROT_READ, NULL) == SYS_ERR_INVALID_CAP &&
-         sys_cap_copy(frame, child->cnode, CAP_SLOT_ANY, 0, 0, NULL) ==
+         sys_cap_copy(frame, child->cnode, CAP_SLOT_ANY, 0, NULL) ==
              SYS_ERR_INVALID_CAP &&
          sys_task_create(child->vspace, FRAME_SIZE, 0, CAP_SLOT_ANY, &task) !=
              SYS_OK &&
          sys_cap_delete(frame) == SYS_OK;
+}
+
+static bool has_end(uint32_t vspace, size_t state, int status) {
+  size_t actual_state;
+  size_t actual_status;
+  return sys_vspace_info(vspace, VSPACE_STATE, &actual_state) == SYS_OK &&
+         sys_vspace_info(vspace, VSPACE_EXIT_STATUS, &actual_status) ==
+             SYS_OK &&
+         actual_state == state && (int)actual_status == status;
+}
+
+// How a child which has ended should have done so.
+static bool ended_as_expected(uint32_t vspace, uint8_t action) {
+  switch (action) {
+    case TESTCHILD_EXIT:
+    case TESTCHILD_EXIT_THREADS:
+      return has_end(vspace, VSPACE_EXITED, TESTCHILD_STATUS);
+    case TESTCHILD_CRASH:
+    case TESTCHILD_CRASH_THREADS:
+      return has_end(vspace, VSPACE_CRASHED, 0);
+    case TESTCHILD_FUZZ:
+    case TESTCHILD_EXHAUST:
+      return has_end(vspace, VSPACE_EXITED, 0);
+    default:
+      return has_end(vspace, VSPACE_DESTROYED, 0);
+  }
 }
 
 static int test_ending(const void* elf, size_t elf_size, uint8_t action,
@@ -78,16 +104,26 @@ static int test_ending(const void* elf, size_t elf_size, uint8_t action,
       sys_yield();
     }
     uint32_t vspace;
-    if (sys_task_create(child.vspace, FRAME_SIZE, 0, CAP_SLOT_ANY,
+    if (!has_end(child.vspace, VSPACE_ALIVE, 0) ||
+        sys_task_create(child.vspace, FRAME_SIZE, 0, CAP_SLOT_ANY,
                         &late_task) != SYS_OK ||
-        sys_cap_copy(child.vspace, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, 0,
-                     &vspace) != SYS_OK ||
+        sys_cap_copy(child.vspace, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, &vspace) !=
+            SYS_OK ||
         sys_vspace_destroy(vspace) != SYS_OK) {
       return 2;
     }
   }
   if (!wait_closed(control)) {
     return 3;
+  }
+  // Known by now, and trying to destroy it does not change it.
+  uint32_t copy;
+  if (!ended_as_expected(child.vspace, action) ||
+      sys_cap_copy(child.vspace, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, &copy) !=
+          SYS_OK ||
+      sys_vspace_destroy(copy) != SYS_OK ||
+      !ended_as_expected(child.vspace, action)) {
+    return 7;
   }
   if (!is_ended(&child)) {
     return 4;
@@ -120,8 +156,8 @@ static bool test_chain(void) {
     if (sys_vspace_create(0, MEMORY_UNLIMITED, CAP_SLOT_ANY, &vspace) !=
             SYS_OK ||
         sys_cnode_create(vspace, CAP_SLOT_ANY, &cnode) != SYS_OK ||
-        sys_cap_copy(held, cnode, CAP_SLOT_ANY, 0, 0, NULL) != SYS_OK ||
-        sys_cap_delete(held) != SYS_OK || sys_cap_delete(cnode) != SYS_OK) {
+        sys_cap_move(held, cnode, CAP_SLOT_ANY, NULL) != SYS_OK ||
+        sys_cap_delete(cnode) != SYS_OK) {
       return false;
     }
     held = vspace;
@@ -150,15 +186,15 @@ static bool test_self_reference(void) {
     return false;
   }
   // The task is in there twice.
-  const uint32_t slots[] = {vspace, cnode, task, task, held};
+  const uint32_t slots[] = {vspace, cnode, task, task};
   for (size_t i = 0; i < sizeof(slots) / sizeof(slots[0]); ++i) {
-    if (sys_cap_copy(slots[i], cnode, CAP_SLOT_ANY, 0, 0, NULL) != SYS_OK) {
+    if (sys_cap_copy(slots[i], cnode, CAP_SLOT_ANY, 0, NULL) != SYS_OK) {
       return false;
     }
   }
   uint32_t signals;
-  if (sys_cap_delete(held) != SYS_OK || sys_cap_delete(cnode) != SYS_OK ||
-      sys_cap_delete(task) != SYS_OK ||
+  if (sys_cap_move(held, cnode, CAP_SLOT_ANY, NULL) != SYS_OK ||
+      sys_cap_delete(cnode) != SYS_OK || sys_cap_delete(task) != SYS_OK ||
       // One capability outside is enough to keep it.
       sys_object_wait_one(end, SIGNAL_PEER_CLOSED, 0, &signals) !=
           SYS_ERR_TIMED_OUT) {

@@ -76,12 +76,9 @@ static int test_references(void) {
   uint32_t first;
   uint32_t second;
   if (create_context(&context) != SYS_OK || !context_exists() ||
-      sys_cap_copy(context, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, 0, &copy) !=
-          SYS_OK ||
-      // Failed copies must not leave a reference behind.
-      sys_cap_copy(context, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, 1, NULL) !=
-          SYS_ERR_INVALID_ARG ||
-      sys_cap_copy(context, CAP_SLOT_CNODE, CAP_SLOT_CNODE, 0, 0, NULL) !=
+      sys_cap_copy(context, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, &copy) != SYS_OK ||
+      // A failed copy must not leave a reference behind.
+      sys_cap_copy(context, CAP_SLOT_CNODE, CAP_SLOT_CNODE, 0, NULL) !=
           SYS_ERR_ALREADY_MAPPED) {
     return 3;
   }
@@ -115,7 +112,7 @@ static int test_rights(void) {
   void* address;
   if (create_context(&context) != SYS_OK ||
       sys_frame_alloc(1, CAP_SLOT_ANY, &frame) != SYS_OK ||
-      sys_cap_copy(frame, CAP_SLOT_CNODE, CAP_SLOT_ANY, 1, 0, &read_only) !=
+      sys_cap_copy(frame, CAP_SLOT_CNODE, CAP_SLOT_ANY, 1, &read_only) !=
           SYS_OK ||
       sys_dma_map(context, read_only, 0, MAP_TO_END, PROT_WRITE, CAP_SLOT_ANY,
                   &mapping) != SYS_ERR_RIGHTS ||
@@ -148,7 +145,7 @@ static int test_process(void) {
   if (create_context(&context) != SYS_OK ||
       sys_vspace_create(0, MEMORY_UNLIMITED, CAP_SLOT_ANY, &vspace) != SYS_OK ||
       sys_cnode_create(vspace, CAP_SLOT_ANY, &cnode) != SYS_OK ||
-      sys_cap_copy(context, cnode, CAP_SLOT_ANY, 0, 0, NULL) != SYS_OK) {
+      sys_cap_copy(context, cnode, CAP_SLOT_ANY, 0, NULL) != SYS_OK) {
     return 6;
   }
   sys_cap_delete(context);

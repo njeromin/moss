@@ -14,6 +14,8 @@
 #define CHANNEL_INLINE_MESSAGE_BYTES 256
 
 struct channel;
+struct process;
+struct task;
 
 struct channel_message {
   struct memory_budget* budget;  // Of the sender.
@@ -27,7 +29,8 @@ struct channel_message {
 
 struct channel_endpoint {
   struct channel* channel;
-  // Capabilities to this end. It closes when there are none left.
+  // The capability to this end, and system calls which are using it. It closes when
+  // there are none left.
   size_t references;
   uint32_t signals;
   // Received messages.
@@ -35,6 +38,10 @@ struct channel_endpoint {
   struct channel_message* msg_head;
   struct channel_message* msg_tail;
   struct wait_queue waiters;
+  // Waiting for replies to calls. Each waits for its call's ID as the signals.
+  struct wait_queue callers;
+  uint32_t next_call;
+  bool has_called;
   // Told about bound_signals by setting bound_bits. NULL if not bound.
   struct notification* notification;
   uint32_t bound_signals;
@@ -61,6 +68,9 @@ void channel_endpoint_retain(struct channel_endpoint* ep);
 // Dropping the last reference closes the endpoint: it signals SIGNAL_PEER_CLOSED
 // to its peer and discards unread messages.
 void channel_endpoint_release(struct channel_endpoint* ep);
+// Remove everything which the previous holder left on an endpoint: its binding, and
+// threads which are waiting. For when its capability changes hands.
+void channel_endpoint_detach(struct channel_endpoint* ep);
 
 // Write message and transfer capabilities to peer. The capabilities still belong
 // to the caller if this fails. The data is at an address in the given space,
@@ -69,6 +79,18 @@ void channel_endpoint_release(struct channel_endpoint* ep);
 int channel_write(struct channel_endpoint* ep, struct user_space* space,
                   virt_addr_t user_data, size_t data_len,
                   struct capability* transferred_caps, size_t num_caps);
+
+// Send a request and block the current task until the reply arrives, which only
+// returns if it fails before that. The capabilities still belong to the caller then.
+// Otherwise this takes over the caller's reference to the endpoint.
+int channel_call(struct channel_endpoint* ep, struct task* task,
+                 const struct channel_call* call, struct capability* caps,
+                 uint64_t timeout_ns);
+
+// Put received capabilities in a process's table, and their slots at an address in
+// its memory. Those which do not fit in the table are lost.
+void channel_receive_caps(struct process* proc, const struct capability* caps,
+                          size_t count, virt_addr_t user_slots);
 
 // Read message and retrieve transferred capabilities. The buffer is at an address
 // in the given space. The message stays queued if this fails.

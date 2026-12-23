@@ -148,7 +148,9 @@ void task_exited(struct task* task) {
     task->next->prev = task->prev;
   }
   bool last = proc->tasks == NULL;
-  if (last) {
+  if (last && !proc->dying) {
+    proc->state = VSPACE_EXITED;
+    proc->exit_status = task->exit_status;
     __atomic_store_n(&proc->dying, true, __ATOMIC_RELEASE);
   }
   spin_unlock_irqrestore(&proc->lock, irq);

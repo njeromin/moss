@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <memory/user_space.h>
 #include <sync/spinlock.h>
 #include <proc/capabilities.h>
@@ -18,7 +19,7 @@ struct process {
   // Pays for this structure too, so it lasts at least as long.
   struct memory_budget* budget;
 
-  // Protects the list of tasks, and setting dying.
+  // Protects the list of tasks, setting dying, and how it ended.
   struct spinlock lock;
   // Tasks which have been started and have not exited. Each keeps itself alive.
   struct task* tasks;
@@ -26,6 +27,9 @@ struct process {
   // exit instead of returning to user mode. Everything the process owns is
   // released once the list is empty.
   bool dying;
+  // VSPACE_ALIVE until it is dying, and then why it is.
+  uint32_t state;
+  int exit_status;
 
   struct user_space memory_space;
   struct capability_table capabilities;
@@ -46,7 +50,14 @@ void process_release(struct process* proc);
 // End a process. Its memory and capabilities are released before this returns if
 // it has no running tasks, and otherwise soon after, by the last task to exit.
 // The caller must hold a reference. If a task ends its own process, it must exit.
-void process_kill(struct process* proc);
+// The state says why, and is ignored if the process was ending already.
+void process_kill(struct process* proc, uint32_t state);
+
+struct process_end {
+  uint32_t state;
+  int status;
+};
+struct process_end process_get_end(struct process* proc);
 
 // Release everything which a process owns, and what is reserved for it. For process_kill and the last task to
 // exit, once the process is dying and has no tasks.

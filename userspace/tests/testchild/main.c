@@ -12,6 +12,8 @@
 static uint32_t ping;
 static uint32_t pong;
 static uint8_t action;
+static uint32_t call_end;
+static uint32_t answer_end;
 static uint32_t migrating[MIGRATING_THREADS];
 static uint32_t random_state;
 static _Alignas(FRAME_SIZE) uint8_t page[FRAME_SIZE];
@@ -57,12 +59,48 @@ static void ping_thread(uintptr_t first) {
   }
 }
 
+// These two keep calling and answering, with a capability going back and forth.
+static void call_thread(uintptr_t arg) {
+  (void)arg;
+  uint32_t cap = CAP_SLOT_NULL;
+  sys_notification_create(CAP_SLOT_ANY, &cap);
+  for (;;) {
+    uint32_t message = 0;
+    const struct channel_call call = {
+        .request = &message,
+        .request_size = sizeof(message),
+        .request_caps = &cap,
+        .request_cap_count = 1,
+        .reply = &message,
+        .reply_capacity = sizeof(message),
+        .reply_caps = &cap,
+        .reply_cap_capacity = 1,
+    };
+    sys_channel_call(call_end, &call, TIMEOUT_FOREVER, NULL, NULL);
+  }
+}
+
+static void answer_thread(uintptr_t arg) {
+  (void)arg;
+  for (;;) {
+    uint32_t message;
+    uint32_t cap;
+    size_t size;
+    size_t count;
+    sys_object_wait_one(answer_end, SIGNAL_READABLE, TIMEOUT_FOREVER, NULL);
+    if (sys_channel_read(answer_end, &message, sizeof(message), &size, &cap, 1,
+                         &count) == SYS_OK) {
+      sys_channel_write(answer_end, &message, size, &cap, count);
+    }
+  }
+}
+
 static void late_thread(uintptr_t arg) {
   (void)arg;
   uint64_t bits;
   sys_notification_wait(ping, 1000000, &bits);
   reply();
-  sys_exit(0);
+  sys_exit(TESTCHILD_STATUS);
 }
 
 // Keep moving itself, and the thread started before it.
@@ -110,6 +148,11 @@ static void start_threads(void) {
   start(sleep_thread, 0);
   start(ping_thread, 0);
   start(ping_thread, 1);
+  if (sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, &call_end,
+                         &answer_end) == SYS_OK) {
+    start(call_thread, 0);
+    start(answer_thread, 0);
+  }
 }
 
 static uint32_t next_random(void) {
@@ -160,6 +203,7 @@ static void fuzz(void) {
       SYSCALL_CHANNEL_READ,
       SYSCALL_CHANNEL_WRITE,
       SYSCALL_CHANNEL_READ,
+      SYSCALL_CHANNEL_CALL,
       SYSCALL_CHANNEL_CREATE,
       SYSCALL_CHANNEL_BIND,
       SYSCALL_NOTIFICATION_CREATE,
@@ -178,6 +222,7 @@ static void fuzz(void) {
       SYSCALL_CPU_INFO,
       SYSCALL_CNODE_CREATE,
       SYSCALL_CAP_COPY,
+      SYSCALL_CAP_MOVE,
       SYSCALL_CAP_DELETE,
       SYSCALL_MEMORY_RANGE_INFO,
       SYSCALL_MEMORY_RANGE_SLICE,
@@ -207,6 +252,20 @@ static void fuzz(void) {
       args[2] = (long)random_size();
       args[3] = (long)random_pointer();
       args[4] = next_random() % 10;
+    } else if (call == SYSCALL_CHANNEL_CALL && next_random() % 8 != 0) {
+      static struct channel_call channel_call;
+      channel_call = (struct channel_call){
+          .request = (const void*)random_pointer(),
+          .request_size = random_size(),
+          .request_caps = (const uint32_t*)random_pointer(),
+          .request_cap_count = next_random() % 10,
+          .reply = (void*)random_pointer(),
+          .reply_capacity = random_size(),
+          .reply_caps = (uint32_t*)random_pointer(),
+          .reply_cap_capacity = next_random() % 10,
+      };
+      args[1] = (long)&channel_call;
+      args[2] = next_random() % 100;
     } else if (call == SYSCALL_NOTIFICATION_WAIT ||
                call == SYSCALL_OBJECT_WAIT_ONE) {
       // Do not wait for long.
@@ -299,7 +358,7 @@ int main(void) {
   switch (action) {
     case TESTCHILD_EXIT_THREADS:
       start(late_thread, 0);
-      return 0;
+      return TESTCHILD_STATUS_EARLY;
     case TESTCHILD_CRASH_THREADS:
     case TESTCHILD_THREADS:
       start_threads();
@@ -319,6 +378,8 @@ int main(void) {
   }
   reply();
   switch (action) {
+    case TESTCHILD_EXIT:
+      return TESTCHILD_STATUS;
     case TESTCHILD_CRASH:
     case TESTCHILD_CRASH_THREADS:
       crash();

@@ -2,6 +2,7 @@
  * cc -std=gnu11 -Wall -Wextra -fsanitize=undefined -fsanitize-undefined-trap-on-error -Iuserspace/services/shell tests/shell/text_test.c userspace/services/shell/text.c -o /tmp/text_test && /tmp/text_test
  */
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,6 +80,20 @@ int main(void) {
   assert(text_resolve("/1234567", "x", result, sizeof(result)) != 0);
   assert(text_resolve("/123456", "x", result, sizeof(result)) != 0);
   assert(text_resolve("/123456", "..", result, sizeof(result)) == 0);
+
+  static const struct {
+    int status;
+    const char* text;
+  } statuses[] = {{0, "exited with status 0"},
+                  {10, "exited with status 10"},
+                  {-1, "exited with status -1"},
+                  {INT_MAX, "exited with status 2147483647"},
+                  {INT_MIN, "exited with status -2147483648"}};
+  for (size_t i = 0; i < sizeof(statuses) / sizeof(statuses[0]); ++i) {
+    char text[TEXT_STATUS_SIZE];
+    text_exit_status(statuses[i].status, text);
+    assert(strcmp(text, statuses[i].text) == 0);
+  }
 
   // Any line, in memory of exactly its size.
   srand(1);

@@ -11,6 +11,7 @@
 
 #define WAKE_INTERRUPT 0x1
 #define WAKE_CLIENT 0x2
+#define WAKE_CONTROL 0x4
 
 #define INPUT_SIZE 4096
 // How long to wait before passing on input again after running out of memory.
@@ -27,7 +28,38 @@ static uint8_t output[CHANNEL_MAX_MESSAGE_BYTES];
 static size_t output_sent;
 static size_t output_size;
 
-static bool closed;
+static uint32_t wake;
+
+static uint32_t client = CAP_SLOT_NULL;
+// The client takes no more input, but may have left output to send.
+static bool client_closed;
+// There will not be any more clients.
+static bool control_closed;
+
+// Get the next client if there is none.
+static void accept_client(void) {
+  while (client == CAP_SLOT_NULL && !control_closed) {
+    size_t size;
+    size_t cap_count;
+    int err = sys_channel_read(SERIAL_DRIVER_SLOT_CONTROL, NULL, 0, &size,
+                               &client, 1, &cap_count);
+    if (err == SYS_ERR_WOULD_BLOCK) {
+      return;
+    }
+    if (err != SYS_OK) {
+      control_closed = true;
+    } else if (cap_count == 1) {
+      client_closed = false;
+      err = sys_channel_bind(
+          client, SIGNAL_READABLE | SIGNAL_WRITABLE | SIGNAL_PEER_CLOSED, wake,
+          WAKE_CLIENT);
+      if (err != SYS_OK) {
+        sys_cap_delete(client);
+        client = CAP_SLOT_NULL;
+      }
+    }
+  }
+}
 
 static void receive(void) {
   uint8_t byte;
@@ -39,12 +71,11 @@ static void receive(void) {
 
 // Returns whether to try again after a delay.
 static bool pass_on_input(void) {
-  while (input_count != 0 && !closed) {
+  while (input_count != 0 && client != CAP_SLOT_NULL && !client_closed) {
     size_t length = INPUT_SIZE - input_first;
     length = length < input_count ? length : input_count;
     length = length < SERIAL_MAX_INPUT ? length : SERIAL_MAX_INPUT;
-    int err = sys_channel_write(SERIAL_DRIVER_SLOT_CLIENT, &input[input_first],
-                                length, NULL, 0);
+    int err = sys_channel_write(client, &input[input_first], length, NULL, 0);
     if (err == SYS_ERR_WOULD_BLOCK) {
       return false;  // The channel says when there is room.
     }
@@ -52,7 +83,7 @@ static bool pass_on_input(void) {
       return true;
     }
     if (err != SYS_OK) {
-      closed = true;
+      client_closed = true;
       return false;
     }
     input_first = (input_first + length) % INPUT_SIZE;
@@ -61,19 +92,26 @@ static bool pass_on_input(void) {
   return false;
 }
 
-// Get the next message to send. Returns false if there is none.
+// Get the next message to send, or let go of a client which has closed its channel.
+// Returns false if there is nothing to do.
 static bool accept_output(void) {
+  if (client == CAP_SLOT_NULL) {
+    return false;
+  }
   uint32_t caps[CHANNEL_MAX_MESSAGE_CAPS];
   size_t cap_count = 0;
   output_sent = 0;
   output_size = 0;
-  int err = sys_channel_read(SERIAL_DRIVER_SLOT_CLIENT, output, sizeof(output),
-                             &output_size, caps, CHANNEL_MAX_MESSAGE_CAPS,
-                             &cap_count);
+  int err = sys_channel_read(client, output, sizeof(output), &output_size, caps,
+                             CHANNEL_MAX_MESSAGE_CAPS, &cap_count);
   if (err != SYS_OK) {
     output_size = 0;
-    closed = closed || err != SYS_ERR_WOULD_BLOCK;
-    return false;
+    if (err == SYS_ERR_WOULD_BLOCK) {
+      return false;
+    }
+    sys_cap_delete(client);
+    client = CAP_SLOT_NULL;
+    return true;
   }
   for (size_t i = 0; i < cap_count; ++i) {
     sys_cap_delete(caps[i]);
@@ -99,6 +137,7 @@ static bool transmit(void) {
 static bool transfer(void) {
   bool retry;
   do {
+    accept_client();
     // Before each message, as a busy client may never run out of them.
     receive();
     retry = pass_on_input();
@@ -107,20 +146,19 @@ static bool transfer(void) {
   return retry;
 }
 
-static int serve(uint32_t wake) {
+static int serve(void) {
   int err = sys_irq_bind(SERIAL_DRIVER_SLOT_IRQ, wake, WAKE_INTERRUPT);
   if (err == SYS_OK) {
     err = sys_irq_ack(SERIAL_DRIVER_SLOT_IRQ);
   }
   if (err == SYS_OK) {
-    err =
-        sys_channel_bind(SERIAL_DRIVER_SLOT_CLIENT,
-                         SIGNAL_READABLE | SIGNAL_WRITABLE | SIGNAL_PEER_CLOSED,
-                         wake, WAKE_CLIENT);
+    err = sys_channel_bind(SERIAL_DRIVER_SLOT_CONTROL,
+                           SIGNAL_READABLE | SIGNAL_PEER_CLOSED, wake,
+                           WAKE_CONTROL);
   }
   bool retry = err == SYS_OK && transfer();
-  // Finish sending even if the client has gone.
-  while (err == SYS_OK && !(closed && output_sent == output_size)) {
+  // This is only noticed after everything from the last client has been sent.
+  while (err == SYS_OK && !control_closed) {
     uint64_t bits = 0;
     err =
         sys_notification_wait(wake, retry ? RETRY_NS : TIMEOUT_FOREVER, &bits);
@@ -144,15 +182,13 @@ static int serve(uint32_t wake) {
 static int read_setup(struct serial_setup* setup) {
   size_t size;
   size_t cap_count;
-  int err = sys_channel_read(SERIAL_DRIVER_SLOT_SETUP, setup, sizeof(*setup),
+  int err = sys_channel_read(SERIAL_DRIVER_SLOT_CONTROL, setup, sizeof(*setup),
                              &size, NULL, 0, &cap_count);
-  sys_cap_delete(SERIAL_DRIVER_SLOT_SETUP);
   return err == SYS_OK && size != sizeof(*setup) ? SYS_ERR_INVALID_ARG : err;
 }
 
 int main(void) {
   struct serial_setup setup;
-  uint32_t wake;
   int err = read_setup(&setup);
   if (err == SYS_OK) {
     err = sys_notification_create(CAP_SLOT_ANY, &wake);
@@ -161,7 +197,7 @@ int main(void) {
     err = uart_open(&setup);
   }
   if (err == SYS_OK) {
-    err = serve(wake);
+    err = serve();
     uart_close();
   }
   if (err != SYS_OK) {

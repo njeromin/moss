@@ -9,6 +9,8 @@
 #define SECOND 1000000000ULL
 // Most threads which fit into the limits below.
 #define MAX_TASKS 40
+// More capabilities than a process can have.
+#define MANY_SLOTS 30000
 #define PAGES_PER_MIB (MIB / FRAME_SIZE)
 
 static size_t query(uint32_t vspace, uint32_t field) {
@@ -54,7 +56,8 @@ static int test_info(void) {
   uint32_t vspace;
   size_t before = own_used();
   if (before == 0 || query(CAP_SLOT_VSPACE, VSPACE_MEMORY_LIMIT) <= before ||
-      sys_vspace_info(CAP_SLOT_VSPACE, 3, NULL) != SYS_ERR_INVALID_ARG ||
+      sys_vspace_info(CAP_SLOT_VSPACE, VSPACE_EXIT_STATUS + 1, NULL) !=
+          SYS_ERR_INVALID_ARG ||
       sys_vspace_info(CAP_SLOT_CNODE, 0, NULL) != SYS_ERR_INVALID_CAP) {
     return 1;
   }
@@ -189,6 +192,34 @@ static int test_sharing(void) {
   return 0;
 }
 
+// The table of capabilities grows as needed, and shrinks again.
+static int test_many_slots(void) {
+  static uint32_t slots[MANY_SLOTS];
+  uint32_t notification;
+  if (sys_notification_create(CAP_SLOT_ANY, &notification) != SYS_OK) {
+    return 21;
+  }
+  size_t before = own_used();
+  size_t count = 0;
+  int err = SYS_OK;
+  while (count < MANY_SLOTS && err == SYS_OK) {
+    err = sys_cap_copy(notification, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0,
+                       &slots[count]);
+    count += err == SYS_OK;
+  }
+  if (err != SYS_ERR_NO_SLOT || count < 20000 || own_used() <= before ||
+      sys_notification_signal(slots[count - 1], 1) != SYS_OK) {
+    return 22;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    sys_cap_delete(slots[i]);
+  }
+  if (own_used() != before || sys_cap_delete(notification) != SYS_OK) {
+    return 23;
+  }
+  return 0;
+}
+
 // A program which allocates all it can is stopped by its limit, and leaves enough
 // for others.
 static int test_greedy(const void* elf, size_t elf_size) {
@@ -199,12 +230,12 @@ static int test_greedy(const void* elf, size_t elf_size) {
   size_t before = own_used();
   const uint8_t request[2] = {TESTCHILD_HOARD, 0};
   if (program_load(elf, elf_size, 0, 8 * MIB, &program) != SYS_OK ||
-      sys_cap_copy(program.vspace, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, 0,
-                   &vspace) != SYS_OK ||
+      sys_cap_copy(program.vspace, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, &vspace) !=
+          SYS_OK ||
       sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, &control, &end) !=
           SYS_OK ||
-      program_grant(&program, end, TESTCHILD_SLOT_CONTROL) != SYS_OK ||
-      sys_cap_delete(end) != SYS_OK || program_start(&program) != SYS_OK ||
+      program_give(&program, end, TESTCHILD_SLOT_CONTROL) != SYS_OK ||
+      program_start(&program) != SYS_OK ||
       sys_channel_write(control, request, sizeof(request), NULL, 0) != SYS_OK) {
     return 17;
   }
@@ -258,6 +289,9 @@ int limits_test(const void* elf, size_t elf_size) {
   }
   if (failed_step == 0) {
     failed_step = test_sharing();
+  }
+  if (failed_step == 0) {
+    failed_step = test_many_slots();
   }
   return failed_step == 0 ? test_greedy(elf, elf_size) : failed_step;
 }

@@ -1,5 +1,6 @@
 #include <fsd/server.h>
 
+#include <stdlib.h>
 #include <string.h>
 #include <syscall.h>
 #include <common/memory.h>
@@ -7,8 +8,7 @@
 #include <common/syscall.h>
 #include "helpers.h"
 
-_Static_assert(FSD_SERVER_MAX_CONNECTIONS <= 64,
-               "each connection has a notification bit");
+_Static_assert(FSD_SERVER_GROUPS <= 64, "each group has a notification bit");
 _Static_assert(sizeof(struct fsd_msg_header) +
                        sizeof(struct fsd_readdir_resp) <=
                    CHANNEL_MAX_MESSAGE_BYTES,
@@ -49,94 +49,128 @@ static void fsd_server_release(struct fsd_server* server, void* node) {
   }
 }
 
-int fsd_server_init(struct fsd_server* server, const struct fsd_ops* ops,
-                    void* fs_ctx, uint32_t root_channel_slot, void* root_node) {
-  if (server == NULL || ops == NULL) {
-    return FSD_ERR_INVALID_ARG;
+// Count a new connection, and start a new client for it if asked to. Returns the
+// client, or NULL if it has too many connections already.
+static struct fsd_client* fsd_client_charge(struct fsd_client* client,
+                                            bool start_new) {
+  struct fsd_client* created = NULL;
+  if (start_new) {
+    created = malloc(sizeof(*created));
+    if (created == NULL) {
+      return NULL;
+    }
+    *created = (struct fsd_client){
+        .parent = client,
+        .limit =
+            client != NULL ? client->limit / 2 : FSD_SERVER_MAX_CONNECTIONS,
+    };
+    client = created;
   }
-
-  server->ops = ops;
-  server->fs_ctx = fs_ctx;
-  server->active_connections = 0;
-  server->should_terminate = false;
-  server->pending = 0;
-
-  for (size_t i = 0; i < FSD_SERVER_MAX_CONNECTIONS; i++) {
-    server->connections[i].channel_slot = 0;
-    server->connections[i].node = NULL;
-    server->connections[i].is_dir = false;
-    server->connections[i].active = false;
+  for (struct fsd_client* at = client; at != NULL; at = at->parent) {
+    if (at->connections >= at->limit) {
+      free(created);
+      return NULL;
+    }
   }
+  for (struct fsd_client* at = client; at != NULL; at = at->parent) {
+    ++at->connections;
+  }
+  return client;
+}
 
-  if (sys_notification_create(CAP_SLOT_ANY, &server->wake) != SYS_OK) {
+static void fsd_client_uncharge(struct fsd_client* client) {
+  while (client != NULL) {
+    struct fsd_client* parent = client->parent;
+    if (--client->connections == 0) {
+      free(client);
+    }
+    client = parent;
+  }
+}
+
+// Register a channel for a node. On success, this takes over the capability and one
+// reference to the node.
+static int fsd_server_add_connection(struct fsd_server* server,
+                                     uint32_t channel_slot, void* node,
+                                     bool is_dir, struct fsd_client* client,
+                                     bool new_client) {
+  struct fsd_connection* conn = malloc(sizeof(*conn));
+  if (conn == NULL) {
     return FSD_ERR_NO_SPACE;
   }
-
-  if (root_channel_slot != 0 && root_node != NULL) {
-    return fsd_server_add_connection(server, root_channel_slot, root_node,
-                                     true);
+  client = fsd_client_charge(client, new_client);
+  if (client == NULL) {
+    free(conn);
+    return FSD_ERR_NO_SPACE;
   }
-
+  // A signal means looking at the whole group, so keep them small.
+  size_t group = 0;
+  for (size_t i = 1; i < FSD_SERVER_GROUPS; ++i) {
+    if (server->group_sizes[i] < server->group_sizes[group]) {
+      group = i;
+    }
+  }
+  // This also wakes the server for messages which are already waiting.
+  if (sys_channel_bind(channel_slot, SIGNAL_READABLE | SIGNAL_PEER_CLOSED,
+                       server->wake, 1ULL << group) != SYS_OK) {
+    fsd_client_uncharge(client);
+    free(conn);
+    return FSD_ERR_INVALID_ARG;
+  }
+  *conn = (struct fsd_connection){
+      .next = server->groups[group],
+      .group = group,
+      .client = client,
+      .channel_slot = channel_slot,
+      .node = node,
+      .is_dir = is_dir,
+  };
+  if (conn->next != NULL) {
+    conn->next->prev = conn;
+  }
+  server->groups[group] = conn;
+  ++server->group_sizes[group];
+  ++server->active_connections;
   return FSD_SUCCESS;
 }
 
-int fsd_server_add_connection(struct fsd_server* server, uint32_t channel_slot,
-                              void* node, bool is_dir) {
-  if (server == NULL || channel_slot == 0 || node == NULL) {
+static void fsd_server_close_connection(struct fsd_server* server,
+                                        struct fsd_connection* conn) {
+  if (conn->prev != NULL) {
+    conn->prev->next = conn->next;
+  } else {
+    server->groups[conn->group] = conn->next;
+  }
+  if (conn->next != NULL) {
+    conn->next->prev = conn->prev;
+  }
+  --server->group_sizes[conn->group];
+  --server->active_connections;
+  fsd_server_release(server, conn->node);
+  sys_cap_delete(conn->channel_slot);
+  fsd_client_uncharge(conn->client);
+  free(conn);
+}
+
+int fsd_server_init(struct fsd_server* server, const struct fsd_ops* ops,
+                    void* fs_ctx, uint32_t root_channel_slot, void* root_node) {
+  if (server == NULL || ops == NULL || root_channel_slot == 0 ||
+      root_node == NULL) {
     return FSD_ERR_INVALID_ARG;
   }
-
-  for (size_t i = 0; i < FSD_SERVER_MAX_CONNECTIONS; i++) {
-    if (!server->connections[i].active) {
-      // This also wakes the server for messages which are already waiting.
-      if (sys_channel_bind(channel_slot, SIGNAL_READABLE | SIGNAL_PEER_CLOSED,
-                           server->wake, 1ULL << i) != SYS_OK) {
-        return FSD_ERR_INVALID_ARG;
-      }
-      server->connections[i].channel_slot = channel_slot;
-      server->connections[i].node = node;
-      server->connections[i].is_dir = is_dir;
-      server->connections[i].active = true;
-      server->connections[i].failed = false;
-      server->active_connections++;
-      return FSD_SUCCESS;
-    }
+  *server = (struct fsd_server){.ops = ops, .fs_ctx = fs_ctx};
+  if (sys_notification_create(CAP_SLOT_ANY, &server->wake) != SYS_OK) {
+    return FSD_ERR_NO_SPACE;
   }
-
-  return FSD_ERR_NO_SPACE;
+  return fsd_server_add_connection(server, root_channel_slot, root_node, true,
+                                   NULL, true);
 }
 
-void fsd_server_close_connection(struct fsd_server* server, size_t index) {
-  if (server == NULL || index >= FSD_SERVER_MAX_CONNECTIONS) {
-    return;
-  }
-
-  if (!server->connections[index].active) {
-    return;
-  }
-
-  fsd_server_release(server, server->connections[index].node);
-
-  if (server->connections[index].channel_slot != 0) {
-    sys_cap_delete(server->connections[index].channel_slot);
-  }
-
-  server->connections[index].channel_slot = 0;
-  server->connections[index].node = NULL;
-  server->connections[index].is_dir = false;
-  server->connections[index].active = false;
-  server->pending &= ~(1ULL << index);
-
-  if (server->active_connections > 0) {
-    server->active_connections--;
-  }
-}
-
-static void fsd_server_handle_open(struct fsd_server* server, size_t conn_idx,
+static void fsd_server_handle_open(struct fsd_server* server,
+                                   struct fsd_connection* conn,
                                    const struct fsd_msg_header* hdr,
                                    const uint8_t* payload, size_t payload_len,
                                    const uint32_t* recv_caps, size_t num_caps) {
-  struct fsd_connection* conn = &server->connections[conn_idx];
   uint32_t client_cap = (num_caps > 0) ? recv_caps[0] : 0;
 
   if (payload_len < sizeof(struct fsd_open_req)) {
@@ -238,8 +272,9 @@ static void fsd_server_handle_open(struct fsd_server* server, size_t conn_idx,
       fsd_server_retain(server, curr_node);
       owns_node = true;
     }
-    status =
-        fsd_server_add_connection(server, client_cap, curr_node, curr_is_dir);
+    status = fsd_server_add_connection(server, client_cap, curr_node,
+                                       curr_is_dir, conn->client,
+                                       (req->flags & FSD_OPEN_NEW_CLIENT) != 0);
     if (status == FSD_SUCCESS) {
       client_cap = 0;
       owns_node = false;
@@ -257,10 +292,10 @@ static void fsd_server_handle_open(struct fsd_server* server, size_t conn_idx,
                         status == FSD_SUCCESS ? sizeof(resp) : 0);
 }
 
-static void fsd_server_handle_read(struct fsd_server* server, size_t conn_idx,
+static void fsd_server_handle_read(struct fsd_server* server,
+                                   struct fsd_connection* conn,
                                    const struct fsd_msg_header* hdr,
                                    const uint8_t* payload, size_t payload_len) {
-  struct fsd_connection* conn = &server->connections[conn_idx];
   if (conn->is_dir) {
     fsd_server_send_reply(conn, hdr->txid, hdr->opcode, FSD_ERR_IS_DIR, NULL,
                           0);
@@ -302,11 +337,11 @@ static void fsd_server_handle_read(struct fsd_server* server, size_t conn_idx,
                         reply_payload_size);
 }
 
-static void fsd_server_handle_write(struct fsd_server* server, size_t conn_idx,
+static void fsd_server_handle_write(struct fsd_server* server,
+                                    struct fsd_connection* conn,
                                     const struct fsd_msg_header* hdr,
                                     const uint8_t* payload,
                                     size_t payload_len) {
-  struct fsd_connection* conn = &server->connections[conn_idx];
   if (conn->is_dir) {
     fsd_server_send_reply(conn, hdr->txid, hdr->opcode, FSD_ERR_IS_DIR, NULL,
                           0);
@@ -349,9 +384,9 @@ static void fsd_server_handle_write(struct fsd_server* server, size_t conn_idx,
                         sizeof(resp));
 }
 
-static void fsd_server_handle_stat(struct fsd_server* server, size_t conn_idx,
+static void fsd_server_handle_stat(struct fsd_server* server,
+                                   struct fsd_connection* conn,
                                    const struct fsd_msg_header* hdr) {
-  struct fsd_connection* conn = &server->connections[conn_idx];
   if (server->ops->getattr == NULL) {
     fsd_server_send_reply(conn, hdr->txid, hdr->opcode, FSD_ERR_NOT_SUPPORTED,
                           NULL, 0);
@@ -371,11 +406,10 @@ static void fsd_server_handle_stat(struct fsd_server* server, size_t conn_idx,
 }
 
 static void fsd_server_handle_readdir(struct fsd_server* server,
-                                      size_t conn_idx,
+                                      struct fsd_connection* conn,
                                       const struct fsd_msg_header* hdr,
                                       const uint8_t* payload,
                                       size_t payload_len) {
-  struct fsd_connection* conn = &server->connections[conn_idx];
   if (!conn->is_dir) {
     fsd_server_send_reply(conn, hdr->txid, hdr->opcode, FSD_ERR_NOT_DIR, NULL,
                           0);
@@ -421,12 +455,12 @@ static void fsd_server_handle_readdir(struct fsd_server* server,
                         payload_size);
 }
 
-static void fsd_server_handle_create(struct fsd_server* server, size_t conn_idx,
+static void fsd_server_handle_create(struct fsd_server* server,
+                                     struct fsd_connection* conn,
                                      const struct fsd_msg_header* hdr,
                                      const uint8_t* payload, size_t payload_len,
                                      const uint32_t* recv_caps,
                                      size_t num_caps) {
-  struct fsd_connection* conn = &server->connections[conn_idx];
   uint32_t client_cap = (num_caps > 0) ? recv_caps[0] : 0;
 
   if (!conn->is_dir) {
@@ -477,7 +511,8 @@ static void fsd_server_handle_create(struct fsd_server* server, size_t conn_idx,
 
   if (client_cap != 0) {
     int bind_err = fsd_server_add_connection(server, client_cap, new_node,
-                                             req->type == FSD_NODE_DIR);
+                                             req->type == FSD_NODE_DIR,
+                                             conn->client, false);
     if (bind_err != FSD_SUCCESS) {
       fsd_server_release(server, new_node);
       sys_cap_delete(client_cap);
@@ -492,11 +527,11 @@ static void fsd_server_handle_create(struct fsd_server* server, size_t conn_idx,
                         sizeof(resp));
 }
 
-static void fsd_server_handle_unlink(struct fsd_server* server, size_t conn_idx,
+static void fsd_server_handle_unlink(struct fsd_server* server,
+                                     struct fsd_connection* conn,
                                      const struct fsd_msg_header* hdr,
                                      const uint8_t* payload,
                                      size_t payload_len) {
-  struct fsd_connection* conn = &server->connections[conn_idx];
   if (!conn->is_dir) {
     fsd_server_send_reply(conn, hdr->txid, hdr->opcode, FSD_ERR_NOT_DIR, NULL,
                           0);
@@ -530,11 +565,10 @@ static void fsd_server_handle_unlink(struct fsd_server* server, size_t conn_idx,
 }
 
 static void fsd_server_handle_truncate(struct fsd_server* server,
-                                       size_t conn_idx,
+                                       struct fsd_connection* conn,
                                        const struct fsd_msg_header* hdr,
                                        const uint8_t* payload,
                                        size_t payload_len) {
-  struct fsd_connection* conn = &server->connections[conn_idx];
   if (conn->is_dir) {
     fsd_server_send_reply(conn, hdr->txid, hdr->opcode, FSD_ERR_IS_DIR, NULL,
                           0);
@@ -566,10 +600,10 @@ static void fsd_server_handle_truncate(struct fsd_server* server,
                         sizeof(resp));
 }
 
-// Handle the next message of a connection, or close it if it is finished.
-static void fsd_server_dispatch_message(struct fsd_server* server,
-                                        size_t conn_idx) {
-  struct fsd_connection* conn = &server->connections[conn_idx];
+// Handle the next message of a connection, or close it if it is finished. Returns
+// false if there is no message.
+static bool fsd_server_dispatch_message(struct fsd_server* server,
+                                        struct fsd_connection* conn) {
   _Alignas(struct fsd_msg_header) uint8_t in_buf[CHANNEL_MAX_MESSAGE_BYTES];
   uint32_t recv_caps[CHANNEL_MAX_MESSAGE_CAPS];
   size_t actual_bytes = 0;
@@ -579,8 +613,7 @@ static void fsd_server_dispatch_message(struct fsd_server* server,
                              &actual_bytes, recv_caps, CHANNEL_MAX_MESSAGE_CAPS,
                              &actual_caps);
   if (err == SYS_ERR_WOULD_BLOCK) {
-    server->pending &= ~(1ULL << conn_idx);
-    return;
+    return false;
   }
 
   const struct fsd_msg_header* hdr = (const struct fsd_msg_header*)in_buf;
@@ -593,8 +626,8 @@ static void fsd_server_dispatch_message(struct fsd_server* server,
     sys_cap_delete(recv_caps[i]);
   }
   if (!valid) {
-    fsd_server_close_connection(server, conn_idx);
-    return;
+    fsd_server_close_connection(server, conn);
+    return true;
   }
 
   const uint8_t* payload = in_buf + sizeof(struct fsd_msg_header);
@@ -603,44 +636,44 @@ static void fsd_server_dispatch_message(struct fsd_server* server,
   switch (hdr->opcode) {
     case FSD_OP_OPEN:
       {
-        fsd_server_handle_open(server, conn_idx, hdr, payload, payload_len,
+        fsd_server_handle_open(server, conn, hdr, payload, payload_len,
                                recv_caps, actual_caps);
         break;
       }
     case FSD_OP_READ:
       {
-        fsd_server_handle_read(server, conn_idx, hdr, payload, payload_len);
+        fsd_server_handle_read(server, conn, hdr, payload, payload_len);
         break;
       }
     case FSD_OP_WRITE:
       {
-        fsd_server_handle_write(server, conn_idx, hdr, payload, payload_len);
+        fsd_server_handle_write(server, conn, hdr, payload, payload_len);
         break;
       }
     case FSD_OP_STAT:
       {
-        fsd_server_handle_stat(server, conn_idx, hdr);
+        fsd_server_handle_stat(server, conn, hdr);
         break;
       }
     case FSD_OP_READDIR:
       {
-        fsd_server_handle_readdir(server, conn_idx, hdr, payload, payload_len);
+        fsd_server_handle_readdir(server, conn, hdr, payload, payload_len);
         break;
       }
     case FSD_OP_CREATE:
       {
-        fsd_server_handle_create(server, conn_idx, hdr, payload, payload_len,
+        fsd_server_handle_create(server, conn, hdr, payload, payload_len,
                                  recv_caps, actual_caps);
         break;
       }
     case FSD_OP_UNLINK:
       {
-        fsd_server_handle_unlink(server, conn_idx, hdr, payload, payload_len);
+        fsd_server_handle_unlink(server, conn, hdr, payload, payload_len);
         break;
       }
     case FSD_OP_TRUNCATE:
       {
-        fsd_server_handle_truncate(server, conn_idx, hdr, payload, payload_len);
+        fsd_server_handle_truncate(server, conn, hdr, payload, payload_len);
         break;
       }
     case FSD_OP_CLOSE:
@@ -658,8 +691,9 @@ static void fsd_server_dispatch_message(struct fsd_server* server,
       }
   }
   if (conn->failed) {
-    fsd_server_close_connection(server, conn_idx);
+    fsd_server_close_connection(server, conn);
   }
+  return true;
 }
 
 int fsd_server_step(struct fsd_server* server, uint64_t timeout_ns) {
@@ -679,13 +713,18 @@ int fsd_server_step(struct fsd_server* server, uint64_t timeout_ns) {
 
   // One message each, so that a busy client does not hold up the others.
   uint64_t ready = server->pending;
-  for (size_t i = 0; i < FSD_SERVER_MAX_CONNECTIONS; i++) {
+  for (size_t i = 0; i < FSD_SERVER_GROUPS; ++i) {
     if (!(ready & (1ULL << i))) {
       continue;
     }
-    if (server->connections[i].active) {
-      fsd_server_dispatch_message(server, i);
-    } else {
+    bool more = false;
+    struct fsd_connection* conn = server->groups[i];
+    while (conn != NULL) {
+      struct fsd_connection* next = conn->next;  // It may close.
+      more |= fsd_server_dispatch_message(server, conn);
+      conn = next;
+    }
+    if (!more) {
       server->pending &= ~(1ULL << i);
     }
   }

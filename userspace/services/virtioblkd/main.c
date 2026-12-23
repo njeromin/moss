@@ -27,7 +27,7 @@ static struct buffer buffers[MAX_BUFFERS];
 
 // The client request behind each disk request.
 static struct {
-  uint64_t id;
+  uint32_t id;
   struct buffer* buffer;  // NULL for a flush.
 } operations[DISK_MAX_REQUESTS];
 

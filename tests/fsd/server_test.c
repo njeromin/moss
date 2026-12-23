@@ -14,7 +14,7 @@
 #include <syscall.h>
 #include <fsd/fsd.h>
 
-#define SLOTS 256
+#define SLOTS (2 * FSD_SERVER_MAX_CONNECTIONS + 64)
 #define QUEUE 64
 
 struct message {
@@ -36,6 +36,8 @@ struct endpoint {
 
 static struct endpoint endpoints[SLOTS];
 static uint64_t notified;
+// No slot below this is free.
+static uint32_t first_free = 1;
 static struct fsd_server server;
 
 static size_t open_endpoints(void) {
@@ -67,6 +69,7 @@ int sys_cap_delete(uint32_t slot) {
     free(message);
   }
   endpoint->used = false;
+  first_free = slot < first_free ? slot : first_free;
   if (endpoint->peer != 0) {
     endpoints[endpoint->peer].peer = 0;
     raise_signal(&endpoints[endpoint->peer], SIGNAL_PEER_CLOSED);
@@ -80,7 +83,7 @@ int sys_channel_create(uint32_t flags, uint32_t slot_a, uint32_t slot_b,
   (void)slot_a;
   (void)slot_b;
   uint32_t slots[2];
-  for (uint32_t i = 1, found = 0; found < 2; ++i) {
+  for (uint32_t i = first_free, found = 0; found < 2; ++i) {
     assert(i < SLOTS);
     if (!endpoints[i].used) {
       slots[found++] = i;
@@ -88,6 +91,7 @@ int sys_channel_create(uint32_t flags, uint32_t slot_a, uint32_t slot_b,
   }
   endpoints[slots[0]] = (struct endpoint){.used = true, .peer = slots[1]};
   endpoints[slots[1]] = (struct endpoint){.used = true, .peer = slots[0]};
+  first_free = slots[1] + 1;
   *out_a = slots[0];
   *out_b = slots[1];
   return SYS_OK;
@@ -187,6 +191,33 @@ int sys_object_wait_one(uint32_t slot, uint32_t signals, uint64_t timeout_ns,
   run_server();
   assert(get(slot)->count != 0 || get(slot)->peer == 0);
   return SYS_OK;
+}
+
+int sys_channel_call(uint32_t slot, const struct channel_call* call,
+                     uint64_t timeout_ns, size_t* size, size_t* cap_count) {
+  static uint32_t next_id = CHANNEL_CALL_ID;
+  uint32_t id = next_id++;
+  assert(call->request_size >= sizeof(id) && timeout_ns == TIMEOUT_FOREVER);
+  uint8_t request[CHANNEL_MAX_MESSAGE_BYTES];
+  memcpy(request, call->request, call->request_size);
+  memcpy(request, &id, sizeof(id));
+  int err = sys_channel_write(slot, request, call->request_size,
+                              call->request_caps, call->request_cap_count);
+  if (err != SYS_OK) {
+    for (size_t i = 0; i < call->request_cap_count; ++i) {
+      sys_cap_delete(call->request_caps[i]);
+    }
+    return err;
+  }
+  sys_object_wait_one(slot, SIGNAL_READABLE, timeout_ns, NULL);
+  size_t caps;
+  err = sys_channel_read(slot, call->reply, call->reply_capacity, size,
+                         call->reply_caps, call->reply_cap_capacity,
+                         cap_count != NULL ? cap_count : &caps);
+  if (err == SYS_OK) {
+    assert(*size >= sizeof(id) && memcmp(call->reply, &id, sizeof(id)) == 0);
+  }
+  return err;
 }
 
 // A filesystem with a fixed tree: /dir/dir2/file and /file.
@@ -433,12 +464,17 @@ static void test_operations(void) {
 
 static void test_limits(void) {
   uint32_t root = start(&read_only);
-  uint32_t channels[FSD_SERVER_MAX_CONNECTIONS];
+  static uint32_t channels[FSD_SERVER_MAX_CONNECTIONS];
   for (size_t i = 0; i < FSD_SERVER_MAX_CONNECTIONS - 1; ++i) {
     assert(fsd_client_open(root, "file", 0, &channels[i], NULL) == FSD_SUCCESS);
   }
   expect_open(root, "file", 0, FSD_ERR_NO_SPACE, 0);
   expect_open(root, "", 0, FSD_ERR_NO_SPACE, 0);
+  // Each signal concerns as few of them as possible.
+  for (size_t i = 0; i < FSD_SERVER_GROUPS; ++i) {
+    assert(server.group_sizes[i] ==
+           FSD_SERVER_MAX_CONNECTIONS / FSD_SERVER_GROUPS);
+  }
   fsd_client_close(channels[7]);
   run_server();
   assert(fsd_client_open(root, "dir", 0, &channels[7], NULL) == FSD_SUCCESS);
@@ -449,6 +485,13 @@ static void test_limits(void) {
   struct fsd_msg_header stat = {.version = FSD_PROTOCOL_VERSION,
                                 .opcode = FSD_OP_STAT};
   int err = SYS_OK;
+  // Several requests at once are all answered.
+  for (int i = 0; i < 5; ++i) {
+    assert(sys_channel_write(channels[2], &stat, sizeof(stat), NULL, 0) ==
+           SYS_OK);
+  }
+  run_server();
+  assert(get(channels[2])->count == 5);
   for (int i = 0; i < 200 && err == SYS_OK; ++i) {
     err = sys_channel_write(channels[0], &stat, sizeof(stat), NULL, 0);
     run_server();
@@ -459,6 +502,51 @@ static void test_limits(void) {
   for (size_t i = 0; i < FSD_SERVER_MAX_CONNECTIONS - 1; ++i) {
     fsd_client_close(channels[i]);
   }
+  finish(root);
+}
+
+// A client can use half of what its parent may, and leaves the rest alone.
+static void test_clients(void) {
+  static uint32_t files[FSD_SERVER_MAX_CONNECTIONS];
+  uint32_t root = start(&read_only);
+  uint32_t shell;
+  uint32_t program;
+  uint32_t inner;
+  assert(fsd_client_open(root, "", FSD_OPEN_NEW_CLIENT, &shell, NULL) ==
+         FSD_SUCCESS);
+  assert(fsd_client_open(shell, "dir", FSD_OPEN_NEW_CLIENT, &program, NULL) ==
+         FSD_SUCCESS);
+  // Opening directories, or more clients, does not get around the limit.
+  assert(fsd_client_open(program, "dir2", 0, &inner, NULL) == FSD_SUCCESS);
+  size_t count = 0;
+  while (fsd_client_open(count % 2 ? inner : program,
+                         count % 2 ? "file" : "dir2/file",
+                         count % 64 == 0 ? FSD_OPEN_NEW_CLIENT : 0,
+                         &files[count], NULL) == FSD_SUCCESS) {
+    ++count;
+  }
+  assert(count == FSD_SERVER_MAX_CONNECTIONS / 4 - 2);
+  expect_open(inner, "file", FSD_OPEN_NEW_CLIENT, FSD_ERR_NO_SPACE, 0);
+  uint32_t file;
+  assert(fsd_client_open(shell, "file", 0, &file, NULL) == FSD_SUCCESS);
+  fsd_client_close(file);
+  // It gets them back, even if those which opened the files go first.
+  fsd_client_close(program);
+  fsd_client_close(inner);
+  for (size_t i = 0; i < count; ++i) {
+    fsd_client_close(files[i]);
+  }
+  run_server();
+  assert(server.active_connections == 2);
+  for (count = 0; fsd_client_open(shell, "file", 0, &files[count], NULL) ==
+                  FSD_SUCCESS;) {
+    ++count;
+  }
+  assert(count == FSD_SERVER_MAX_CONNECTIONS / 2 - 1);
+  for (size_t i = 0; i < count; ++i) {
+    fsd_client_close(files[i]);
+  }
+  fsd_client_close(shell);
   finish(root);
 }
 
@@ -503,6 +591,7 @@ int main(void) {
   test_paths();
   test_operations();
   test_limits();
+  test_clients();
   test_random_messages();
   printf("Filesystem library tests passed.\n");
   return 0;

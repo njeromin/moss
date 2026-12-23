@@ -257,16 +257,6 @@ int self_test(void) {
 
   sys_cap_delete(ep_b);
 
-  // Test 15: A frame's size cannot be forged by changing its badge
-  uint32_t forged_slot = 0;
-  err = sys_frame_alloc(1, CAP_SLOT_ANY, &frame_slot);
-  if (err != SYS_OK ||
-      sys_cap_copy(frame_slot, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, 1024,
-                   &forged_slot) != SYS_ERR_INVALID_ARG) {
-    return 22;
-  }
-  sys_cap_delete(frame_slot);
-
   // Test 16: Memory ranges cannot be executed or written without rights
   if (sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_INITRAMFS, test_vaddr, 0,
                      MAP_TO_END, PROT_READ | PROT_EXEC,

@@ -45,21 +45,21 @@ int blk_receive(uint32_t channel, uint64_t timeout_ns,
 // for the reply.
 static int transact(uint32_t channel, struct blk_request request, uint32_t cap,
                     struct blk_reply* reply) {
-  static uint64_t next_id;
-  request.id = __atomic_fetch_add(&next_id, 1, __ATOMIC_RELAXED);
-  int err = sys_channel_write(channel, &request, sizeof(request), &cap,
-                              cap != CAP_SLOT_NULL);
-  if (err != SYS_OK) {
-    if (cap != CAP_SLOT_NULL) {
-      sys_cap_delete(cap);
-    }
-    return from_syscall(err);
+  const struct channel_call call = {
+      .request = &request,
+      .request_size = sizeof(request),
+      .request_caps = &cap,
+      .request_cap_count = cap != CAP_SLOT_NULL,
+      .reply = reply,
+      .reply_capacity = sizeof(*reply),
+  };
+  size_t size;
+  int err = sys_channel_call(channel, &call, TIMEOUT_FOREVER, &size, NULL);
+  if (err == SYS_ERR_BUFFER_TOO_SMALL ||
+      (err == SYS_OK && size != sizeof(*reply))) {
+    return BLK_ERR_PROTOCOL;
   }
-  int status = blk_receive(channel, TIMEOUT_FOREVER, reply);
-  if (status != BLK_OK) {
-    return status;
-  }
-  return reply->id == request.id ? reply->status : BLK_ERR_PROTOCOL;
+  return err == SYS_OK ? reply->status : from_syscall(err);
 }
 
 int blk_get_info(uint32_t channel, struct blk_info* info) {
@@ -81,7 +81,7 @@ int blk_attach(uint32_t channel, uint32_t frame_slot, bool writable,
   uint8_t rights =
       CAP_RIGHT_READ | CAP_RIGHT_GRANT | (writable ? CAP_RIGHT_WRITE : 0);
   int err =
-      sys_cap_copy(frame_slot, CAP_SLOT_CNODE, CAP_SLOT_ANY, rights, 0, &copy);
+      sys_cap_copy(frame_slot, CAP_SLOT_CNODE, CAP_SLOT_ANY, rights, &copy);
   if (err != SYS_OK) {
     return from_syscall(err);
   }

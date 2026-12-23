@@ -103,7 +103,7 @@ static int test_ownership(void) {
   uint32_t vspace;
   uint32_t cnode;
   if (!create() || !taken() ||
-      sys_cap_copy(irq, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, 0, &copy) != SYS_OK ||
+      sys_cap_copy(irq, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, &copy) != SYS_OK ||
       sys_cap_delete(irq) != SYS_OK || !taken() ||
       sys_cap_delete(copy) != SYS_OK || taken()) {
     return 4;
@@ -117,7 +117,7 @@ static int test_ownership(void) {
   if (!create() ||
       sys_vspace_create(0, MEMORY_UNLIMITED, CAP_SLOT_ANY, &vspace) != SYS_OK ||
       sys_cnode_create(vspace, CAP_SLOT_ANY, &cnode) != SYS_OK ||
-      sys_cap_copy(irq, cnode, CAP_SLOT_ANY, 0, 0, NULL) != SYS_OK) {
+      sys_cap_copy(irq, cnode, CAP_SLOT_ANY, 0, NULL) != SYS_OK) {
     return 6;
   }
   sys_cap_delete(irq);

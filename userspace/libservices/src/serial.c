@@ -14,35 +14,33 @@ static int create_range(uint64_t address, uint64_t size, uint32_t* slot) {
                                  CAP_SLOT_ANY, slot);
 }
 
-// Hand over a new capability, so that this process does not keep it as well.
+// Give the program a new capability, unless creating it failed.
 static int give(const struct program* program, int err, uint32_t slot,
                 uint32_t program_slot) {
+  return err == SYS_OK ? program_give(program, slot, program_slot) : err;
+}
+
+static int give_control(const struct program* program,
+                        const struct serial_setup* setup, uint32_t* control) {
+  uint32_t program_end;
+  int err =
+      sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, control, &program_end);
+  if (err != SYS_OK) {
+    return err;
+  }
+  err = program_give(program, program_end, SERIAL_DRIVER_SLOT_CONTROL);
   if (err == SYS_OK) {
-    err = program_grant(program, slot, program_slot);
-    sys_cap_delete(slot);
+    err = sys_channel_write(*control, setup, sizeof(*setup), NULL, 0);
+  }
+  if (err != SYS_OK) {
+    sys_cap_delete(*control);
   }
   return err;
 }
 
-static int give_setup(const struct program* program,
-                      const struct serial_setup* setup) {
-  uint32_t end;
-  uint32_t program_end;
-  int err =
-      sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, &end, &program_end);
-  if (err != SYS_OK) {
-    return err;
-  }
-  err = sys_channel_write(end, setup, sizeof(*setup), NULL, 0);
-  sys_cap_delete(end);
-  if (err != SYS_OK) {
-    sys_cap_delete(program_end);
-  }
-  return give(program, err, program_end, SERIAL_DRIVER_SLOT_SETUP);
-}
-
 static int grant_driver(const struct program* program,
-                        const struct fdt_device* device, uint32_t line) {
+                        const struct fdt_device* device, uint32_t line,
+                        uint32_t* control) {
   struct serial_setup setup = {
       .offset = (uint32_t)(device->regs % FRAME_SIZE),
       .register_shift = 0,
@@ -64,11 +62,11 @@ static int grant_driver(const struct program* program,
     err = sys_irq_create(CAP_SLOT_IRQ_LINES, line, CAP_SLOT_ANY, &slot);
     err = give(program, err, slot, SERIAL_DRIVER_SLOT_IRQ);
   }
-  return err == SYS_OK ? give_setup(program, &setup) : err;
+  return err == SYS_OK ? give_control(program, &setup, control) : err;
 }
 
 int serial_start(const void* dtb, const struct cpio_file* driver,
-                 uint32_t* channel) {
+                 uint32_t* control) {
   struct fdt_device device;
   uint32_t line;
   if (fdt_find_device(dtb, "ns16550a", &device) != 0 ||
@@ -81,24 +79,28 @@ int serial_start(const void* dtb, const struct cpio_file* driver,
   if (err != SYS_OK) {
     return err;
   }
-  err = grant_driver(&program, &device, line);
-  uint32_t client = CAP_SLOT_NULL;
-  if (err == SYS_OK) {
-    uint32_t server;
-    err = sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, &client, &server);
-    err = give(&program, err, server, SERIAL_DRIVER_SLOT_CLIENT);
-  }
-  if (err == SYS_OK) {
-    err = program_start(&program);
-  } else {
-    program_destroy(&program);
-  }
+  err = grant_driver(&program, &device, line, control);
   if (err != SYS_OK) {
-    if (client != CAP_SLOT_NULL) {
-      sys_cap_delete(client);
-    }
+    program_destroy(&program);
     return err;
   }
-  *channel = client;
-  return SYS_OK;
+  err = program_start(&program);
+  if (err != SYS_OK) {
+    sys_cap_delete(*control);
+  }
+  return err;
+}
+
+int serial_connect(uint32_t control, uint32_t* channel) {
+  uint32_t server;
+  int err = sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, channel, &server);
+  if (err != SYS_OK) {
+    return err;
+  }
+  err = sys_channel_write(control, NULL, 0, &server, 1);
+  if (err != SYS_OK) {
+    sys_cap_delete(server);
+    sys_cap_delete(*channel);
+  }
+  return err;
 }

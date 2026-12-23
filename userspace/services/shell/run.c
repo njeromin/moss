@@ -64,22 +64,23 @@ static int start(const struct program* program, uint32_t directory,
                  struct running* running) {
   uint32_t program_end;
   // Keep the process, to be able to stop it.
-  int err = sys_cap_copy(program->vspace, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, 0,
+  int err = sys_cap_copy(program->vspace, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0,
                          &running->process);
   if (err != SYS_OK) {
     program_destroy(program);
+    fsd_client_close(directory);
     return err;
   }
   err = sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, &running->console,
                            &program_end);
   if (err != SYS_OK) {
     program_destroy(program);
+    fsd_client_close(directory);
     sys_cap_delete(running->process);
     return err;
   }
   err = program_start_console(program, program_end, directory, arguments, count,
                               &running->ended);
-  sys_cap_delete(program_end);
   if (err != SYS_OK) {
     sys_cap_delete(running->console);
     sys_cap_delete(running->process);
@@ -131,6 +132,12 @@ static bool has_ended(const struct running* running, uint64_t timeout_ns) {
                              NULL) == SYS_OK;
 }
 
+static size_t query(const struct running* running, uint32_t field) {
+  size_t value = 0;
+  sys_vspace_info(running->process, field, &value);
+  return value;
+}
+
 static int bind(const struct running* running, uint32_t wake) {
   int err =
       sys_channel_bind(PROGRAM_SLOT_CONSOLE,
@@ -165,18 +172,21 @@ static void attend(const struct running* running, uint32_t wake) {
 }
 
 const char* run(uint32_t file, uint64_t file_size, uint32_t directory,
-                const char* const* arguments, size_t count) {
+                const char* const* arguments, size_t count, int* status) {
+  *status = 0;
   void* contents;
   size_t size;
   const char* problem = read_file(file, file_size, &contents, &size);
   fsd_client_close(file);
   if (problem != NULL) {
+    fsd_client_close(directory);
     return problem;
   }
   struct program program;
   int err = program_load(contents, size, 0, MEMORY_LIMIT, &program);
   free(contents);
   if (err != SYS_OK) {
+    fsd_client_close(directory);
     return describe(err);
   }
   struct running running;
@@ -195,10 +205,16 @@ const char* run(uint32_t file, uint64_t file_size, uint32_t directory,
     sys_channel_bind(PROGRAM_SLOT_CONSOLE, 0, CAP_SLOT_NULL, 0);
     sys_cap_delete(wake);
   }
+  // It has not ended by itself if Ctrl-C was pressed.
+  bool crashed = query(&running, VSPACE_STATE) == VSPACE_CRASHED;
+  *status = (int)query(&running, VSPACE_EXIT_STATUS);
   // It may still be running, even if it closed the channel which shows that.
   sys_vspace_destroy(running.process);
   has_ended(&running, STOP_NS);
   sys_cap_delete(running.console);
   sys_cap_delete(running.ended);
-  return err == SYS_OK ? NULL : "cannot be attended to";
+  if (err != SYS_OK) {
+    return "cannot be attended to";
+  }
+  return crashed ? "crashed" : NULL;
 }

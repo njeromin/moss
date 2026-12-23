@@ -3,7 +3,6 @@
 #include <stddef.h>
 
 // Memory for any type, aligned to 16 bytes. These can be used by several threads.
-// Growing the heap needs a free capability slot for a moment.
 
 // Returns NULL if there is not enough memory. A size of zero gives a pointer which
 // can only be freed.

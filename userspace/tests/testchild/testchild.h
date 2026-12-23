@@ -7,6 +7,11 @@
 // The test sends one of these followed by a byte, and the program sends it back
 // once it is about to do as asked. The next byte seeds TESTCHILD_FUZZ. The channel
 // closes when the process has ended.
+//
+// Its exit status is that of the last thread to exit, so not TESTCHILD_STATUS_EARLY.
+#define TESTCHILD_STATUS (-42)
+#define TESTCHILD_STATUS_EARLY 7
+
 enum testchild_action {
   TESTCHILD_EXIT,
   // The main thread exits first, and another sends the reply.

@@ -3,6 +3,7 @@
 
 #include <arch/timer.h>
 #include <asm/trap_layout.h>
+#include <common/syscall.h>
 #include <core/console.h>
 #include <core/panic.h>
 #include <memory/user_copy.h>
@@ -200,7 +201,7 @@ void arch_trap_handler(struct trap_frame* tf) {
     console_log(_CONSOLE_LOG_SUBJECT,
                 "Process %zu crashed: %s at %p (value %p).\n", proc->pid, name,
                 (void*)tf->sepc, (void*)tf->stval);
-    process_kill(proc);
+    process_kill(proc, VSPACE_CRASHED);
     sched_exit(-1);
   }
 

@@ -40,6 +40,9 @@ enum fsd_open_flags {
   FSD_OPEN_CREATE = (1u << 2),
   FSD_OPEN_TRUNCATE = (1u << 3),
   FSD_OPEN_DIRECTORY = (1u << 4),
+  // For passing on to another program. Whatever it opens through the new connection
+  // is limited to half of the connections which the opener can have.
+  FSD_OPEN_NEW_CLIENT = (1u << 5),
 };
 
 // Protocol status and error codes

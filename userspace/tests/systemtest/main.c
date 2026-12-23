@@ -139,11 +139,15 @@ static void echo(uint32_t channel) {
 
 static void use_serial(const void* dtb) {
   struct cpio_file driver;
+  uint32_t control;
   uint32_t serial;
   if (!find_program("ns16550d", &driver)) {
     return;
   }
-  int err = serial_start(dtb, &driver, &serial);
+  int err = serial_start(dtb, &driver, &control);
+  if (err == SYS_OK) {
+    err = serial_connect(control, &serial);
+  }
   if (err != SYS_OK) {
     log_line("systemtest: cannot use a serial port (error -%u)",
              (unsigned)-err);

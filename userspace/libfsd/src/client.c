@@ -14,60 +14,45 @@ static int fsd_client_transact(uint32_t channel, uint16_t opcode,
                                const uint32_t* send_caps, size_t num_send_caps,
                                void* resp_payload, size_t max_resp_len,
                                size_t* out_resp_len) {
-  static uint32_t next_txid;
-  uint32_t txid = __atomic_fetch_add(&next_txid, 1, __ATOMIC_RELAXED);
-  _Alignas(struct fsd_msg_header) uint8_t tx_buf[CHANNEL_MAX_MESSAGE_BYTES];
-  struct fsd_msg_header* tx_hdr = (struct fsd_msg_header*)tx_buf;
-  tx_hdr->txid = txid;
-  tx_hdr->version = FSD_PROTOCOL_VERSION;
-  tx_hdr->opcode = opcode;
-  tx_hdr->status = FSD_SUCCESS;
-  tx_hdr->payload_len = (uint32_t)req_payload_len;
-
+  // The reply replaces the request.
+  _Alignas(struct fsd_msg_header) uint8_t buffer[CHANNEL_MAX_MESSAGE_BYTES];
+  struct fsd_msg_header* header = (struct fsd_msg_header*)buffer;
+  *header = (struct fsd_msg_header){
+      .version = FSD_PROTOCOL_VERSION,
+      .opcode = opcode,
+      .status = FSD_SUCCESS,
+      .payload_len = (uint32_t)req_payload_len,
+  };
   if (req_payload != NULL && req_payload_len > 0) {
-    memory_copy(tx_buf + sizeof(struct fsd_msg_header), req_payload,
-                req_payload_len);
-  }
-
-  size_t total_tx = sizeof(struct fsd_msg_header) + req_payload_len;
-  int err =
-      sys_channel_write(channel, tx_buf, total_tx, send_caps, num_send_caps);
-  if (err != SYS_OK) {
-    for (size_t i = 0; i < num_send_caps; i++) {
-      sys_cap_delete(send_caps[i]);
-    }
-    return err == SYS_ERR_PEER_CLOSED ? FSD_ERR_NO_CONNECTION : FSD_ERR_IO;
+    memory_copy(buffer + sizeof(*header), req_payload, req_payload_len);
   }
 
   // The server answers every request or closes the channel.
-  err = sys_object_wait_one(channel, SIGNAL_READABLE | SIGNAL_PEER_CLOSED,
-                            TIMEOUT_FOREVER, NULL);
-  if (err != SYS_OK) {
-    return FSD_ERR_IO;
-  }
-
-  _Alignas(struct fsd_msg_header) uint8_t rx_buf[CHANNEL_MAX_MESSAGE_BYTES];
-  size_t actual_rx_bytes = 0;
-  size_t actual_rx_caps = 0;
-  err = sys_channel_read(channel, rx_buf, sizeof(rx_buf), &actual_rx_bytes,
-                         NULL, 0, &actual_rx_caps);
+  const struct channel_call call = {
+      .request = buffer,
+      .request_size = sizeof(*header) + req_payload_len,
+      .request_caps = send_caps,
+      .request_cap_count = num_send_caps,
+      .reply = buffer,
+      .reply_capacity = sizeof(buffer),
+  };
+  size_t size;
+  int err = sys_channel_call(channel, &call, TIMEOUT_FOREVER, &size, NULL);
   if (err == SYS_ERR_PEER_CLOSED) {
     return FSD_ERR_NO_CONNECTION;
   }
-  const struct fsd_msg_header* rx_hdr = (const struct fsd_msg_header*)rx_buf;
-  if (err != SYS_OK || actual_rx_bytes < sizeof(struct fsd_msg_header) ||
-      rx_hdr->txid != txid) {
+  if (err != SYS_OK || size < sizeof(*header)) {
     return FSD_ERR_IO;
   }
-  if (rx_hdr->status != FSD_SUCCESS) {
-    return rx_hdr->status;
+  if (header->status != FSD_SUCCESS) {
+    return header->status;
   }
 
-  size_t rx_payload_len = actual_rx_bytes - sizeof(struct fsd_msg_header);
+  size_t rx_payload_len = size - sizeof(*header);
   if (resp_payload != NULL && max_resp_len > 0) {
     size_t copy_len =
         (rx_payload_len < max_resp_len) ? rx_payload_len : max_resp_len;
-    memory_copy(resp_payload, rx_buf + sizeof(struct fsd_msg_header), copy_len);
+    memory_copy(resp_payload, buffer + sizeof(*header), copy_len);
   }
 
   if (out_resp_len != NULL) {

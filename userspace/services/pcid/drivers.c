@@ -40,14 +40,10 @@ const struct driver* driver_find(uint32_t id) {
   return NULL;
 }
 
-// Hand over a new capability, so that this process does not keep it as well.
+// Give the program a new capability, unless creating it failed.
 static int give(const struct program* program, int err, uint32_t slot,
                 uint32_t program_slot) {
-  if (err == SYS_OK) {
-    err = program_grant(program, slot, program_slot);
-    sys_cap_delete(slot);
-  }
-  return err;
+  return err == SYS_OK ? program_give(program, slot, program_slot) : err;
 }
 
 static uint32_t requester_id(struct pci_function at) {
@@ -72,7 +68,7 @@ static int grant_device(const struct program* program, struct pci_function at,
   }
   if (err == SYS_OK) {
     err = sys_cap_copy(slot, program->cnode, PCI_DRIVER_SLOT_CONFIG,
-                       CAP_RIGHT_READ, 0, NULL);
+                       CAP_RIGHT_READ, NULL);
     sys_cap_delete(slot);
   }
   for (uint32_t i = 0; err == SYS_OK && i < BAR_COUNT; ++i) {

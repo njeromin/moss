@@ -31,18 +31,21 @@ int program_start_console(const struct program* program, uint32_t console,
       sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, &end, &program_end);
   if (err != SYS_OK) {
     program_destroy(program);
+    sys_cap_delete(console);
+    sys_cap_delete(directory);
     return err;
   }
   err = send_arguments(end, arguments, count);
-  if (err == SYS_OK) {
-    err = program_grant(program, program_end, PROGRAM_SLOT_ARGUMENTS);
-  }
-  sys_cap_delete(program_end);
-  if (err == SYS_OK) {
-    err = program_grant(program, console, PROGRAM_SLOT_CONSOLE);
-  }
-  if (err == SYS_OK && directory != CAP_SLOT_NULL) {
-    err = program_grant(program, directory, PROGRAM_SLOT_DIRECTORY);
+  // Give all of them, whether or not something has failed.
+  int results[] = {
+      program_give(program, program_end, PROGRAM_SLOT_ARGUMENTS),
+      program_give(program, console, PROGRAM_SLOT_CONSOLE),
+      directory != CAP_SLOT_NULL
+          ? program_give(program, directory, PROGRAM_SLOT_DIRECTORY)
+          : SYS_OK,
+  };
+  for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); ++i) {
+    err = err == SYS_OK ? results[i] : err;
   }
   if (err == SYS_OK) {
     err = program_start(program);

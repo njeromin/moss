@@ -105,7 +105,16 @@ int program_load(const void* elf, size_t elf_size, size_t reserved,
 
 int program_grant(const struct program* program, uint32_t slot,
                   uint32_t program_slot) {
-  return sys_cap_copy(slot, program->cnode, program_slot, 0, 0, NULL);
+  return sys_cap_copy(slot, program->cnode, program_slot, 0, NULL);
+}
+
+int program_give(const struct program* program, uint32_t slot,
+                 uint32_t program_slot) {
+  int err = sys_cap_move(slot, program->cnode, program_slot, NULL);
+  if (err != SYS_OK) {
+    sys_cap_delete(slot);
+  }
+  return err;
 }
 
 int program_start(const struct program* program) {

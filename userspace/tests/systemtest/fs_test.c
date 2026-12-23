@@ -10,9 +10,9 @@
 // Only the end of larger files is read.
 #define WHOLE_LIMIT (1024 * 1024)
 #define TAIL_SIZE (64 * 1024)
-// More than the capability slots of a process, to show whether any are leaked.
+// Many, to show whether anything is leaked.
 #define ROUNDS 100
-#define MANY_FILES 30
+#define MANY_FILES 5000
 
 static uint32_t root;
 static uint8_t data[FSD_MAX_PAYLOAD_LEN];
@@ -66,13 +66,33 @@ static int test_many(void) {
     }
     fsd_client_close(file);
   }
-  uint32_t files[MANY_FILES];
-  for (size_t i = 0; i < MANY_FILES; ++i) {
-    if (fsd_client_open(root, "one-byte", 0, &files[i], NULL) != FSD_SUCCESS) {
-      return 5;
-    }
+  return 0;
+}
+
+// A client which opens all it can leaves some for others.
+static int test_limit(void) {
+  static uint32_t files[MANY_FILES];
+  uint32_t client;
+  uint32_t file;
+  size_t opened = 0;
+  if (fsd_client_open(root, "/", FSD_OPEN_NEW_CLIENT, &client, NULL) !=
+      FSD_SUCCESS) {
+    return 5;
   }
-  for (size_t i = 0; i < MANY_FILES; ++i) {
+  while (opened < MANY_FILES &&
+         fsd_client_open(client, "one-byte", 0, &files[opened], NULL) ==
+             FSD_SUCCESS) {
+    ++opened;
+  }
+  log_line("systemtest: had %u files open at once", (unsigned)opened);
+  if (opened < 1000 || opened == MANY_FILES ||
+      !fails(client, "one-byte", 0, FSD_ERR_NO_SPACE) ||
+      fsd_client_open(root, "one-byte", 0, &file, NULL) != FSD_SUCCESS) {
+    return 5;
+  }
+  fsd_client_close(file);
+  fsd_client_close(client);
+  for (size_t i = 0; i < opened; ++i) {
     size_t size;
     if (fsd_client_read(files[i], 0, data, 1, &size) != FSD_SUCCESS ||
         size != 1 || data[0] != 'x') {
@@ -157,8 +177,8 @@ static bool log_tree(uint32_t directory, char* path, int depth) {
 int fs_test(uint32_t root_channel, bool* is_test) {
   root = root_channel;
   uint32_t file;
-  *is_test = fsd_client_open(root, "fs-test/hello.txt", 0, &file, NULL) ==
-             FSD_SUCCESS;
+  *is_test =
+      fsd_client_open(root, "fs-test/hello.txt", 0, &file, NULL) == FSD_SUCCESS;
   if (!*is_test) {
     return 0;
   }
@@ -166,6 +186,11 @@ int fs_test(uint32_t root_channel, bool* is_test) {
   int failed_step = test_paths();
   if (failed_step == 0) {
     failed_step = test_many();
+  }
+  static bool limit_tested;
+  if (failed_step == 0 && !limit_tested) {
+    limit_tested = true;  // Once is enough, as this is slow.
+    failed_step = test_limit();
   }
   if (failed_step == 0) {
     log_line("systemtest: checking files");

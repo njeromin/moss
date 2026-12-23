@@ -221,21 +221,25 @@ static void run_program(const char* const* arguments, size_t count) {
     }
   }
   const char* problem;
+  int exit_status = 0;
   uint32_t current;
   if (attr.type != FSD_NODE_FILE) {
     fsd_client_close(file);
     problem = "is a directory";
   } else if (fsd_client_open(PROGRAM_SLOT_DIRECTORY, directory,
-                             FSD_OPEN_DIRECTORY, &current,
+                             FSD_OPEN_DIRECTORY | FSD_OPEN_NEW_CLIENT, &current,
                              NULL) != FSD_SUCCESS) {
     fsd_client_close(file);
     problem = "cannot open the current directory";
   } else {
-    problem = run(file, attr.size, current, arguments, count);
-    fsd_client_close(current);
+    problem = run(file, attr.size, current, arguments, count, &exit_status);
   }
   if (problem != NULL) {
     complain(name, problem);
+  } else if (exit_status != 0) {
+    char text[TEXT_STATUS_SIZE];
+    text_exit_status(exit_status, text);
+    complain(name, text);
   }
 }
 

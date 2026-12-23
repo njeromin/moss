@@ -4,13 +4,13 @@
 
 // What a serial port driver is given when it is started.
 
-// Client end of the port, as described in client.h.
-#define SERIAL_DRIVER_SLOT_CLIENT 10
+// Channel whose first message is a struct serial_setup. Each later one is empty and
+// brings a client's channel, used as described in client.h. The clients are served in
+// turn, each until its channel closes.
+#define SERIAL_DRIVER_SLOT_CONTROL 10
 // The pages containing the registers.
 #define SERIAL_DRIVER_SLOT_REGISTERS 11
 #define SERIAL_DRIVER_SLOT_IRQ 12
-// Channel with one message, a struct serial_setup.
-#define SERIAL_DRIVER_SLOT_SETUP 13
 
 struct serial_setup {
   uint32_t offset;          // Of the registers in their first page.

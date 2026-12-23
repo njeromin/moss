@@ -285,8 +285,8 @@ static void finish_exit(void) {
 }
 
 _Noreturn void sched_exit(int status) {
-  (void)status;
   struct sched_worker* sched = &scheds[arch_cpu_logical_id()];
+  sched->current_task->exit_status = status;
   arch_cpu_run_on_stack(sched->stack_top, finish_exit);
 }
 

@@ -6,7 +6,14 @@
 #include <common/syscall.h>
 #include <sync/spinlock.h>
 
-#define CAP_TABLE_INITIAL_CAPACITY 64
+// The first slots are part of the table. The rest are in blocks of one page each,
+// which only exist while they hold something.
+#define CAP_TABLE_FIRST_SLOTS 64
+#define CAP_TABLE_MAX_BLOCKS 128
+#define CAP_BLOCK_SLOTS 168
+#define CAP_BLOCK_WORDS ((CAP_BLOCK_SLOTS + 63) / 64)
+#define CAP_TABLE_MAX_SLOTS                                                    \
+  (CAP_TABLE_FIRST_SLOTS + CAP_TABLE_MAX_BLOCKS * CAP_BLOCK_SLOTS)
 
 typedef uint32_t cap_ptr_t;
 
@@ -35,11 +42,20 @@ struct capability {
   void* object;
 };
 
+struct cap_block {
+  uint64_t free[CAP_BLOCK_WORDS];  // A bit for each empty slot.
+  struct capability slots[CAP_BLOCK_SLOTS];
+};
+
+// Part of a process, which pays for the blocks.
 struct capability_table {
   struct spinlock lock;
-  bool closed;  // Its process has ended, so nothing can be added.
-  size_t capacity;
-  struct capability slots[CAP_TABLE_INITIAL_CAPACITY];
+  bool closed;          // Its process has ended, so nothing can be added.
+  uint64_t first_free;  // Without slot 0, which is never picked.
+  struct capability first_slots[CAP_TABLE_FIRST_SLOTS];
+  // Blocks which exist and have empty slots.
+  uint64_t blocks_with_free[CAP_TABLE_MAX_BLOCKS / 64];
+  struct cap_block* blocks[CAP_TABLE_MAX_BLOCKS];
 };
 
 // Initialise a capability table.
@@ -69,17 +85,23 @@ int cap_table_take(struct capability_table* table, cap_ptr_t slot,
 // host bridges, which are not counted.
 void cap_release(const struct capability* cap);
 
-// Insert a capability into a slot (or find first free slot if slot == CAP_SLOT_ANY).
+// Insert a capability into a slot, or for CAP_SLOT_ANY, into the first empty one in
+// the blocks which exist, if there is any. Fails with SYS_ERR_NO_MEM if the process
+// cannot pay for another block.
 // Takes over the capability's reference to its object if it succeeds. The caller
 // must keep the table's process alive.
 int cap_table_insert(struct capability_table* table, cap_ptr_t slot,
                      const struct capability* cap,
                      cap_ptr_t* out_assigned_slot);
 
-// Copy capability from src to dest table. A nonzero badge replaces the original
-// for channels only; other types use the badge for kernel data, such as the
-// size of a memory range, so changing it is rejected.
+// Copy a capability to another table, or the same one. A nonzero mask removes
+// rights. Channels cannot be copied.
 int cap_table_copy(struct capability_table* src_table, cap_ptr_t src_slot,
                    struct capability_table* dest_table, cap_ptr_t dest_slot,
-                   uint8_t rights_mask, uint64_t badge,
+                   uint8_t rights_mask, cap_ptr_t* out_assigned_slot);
+
+// Move a capability to another slot, in any table. It stays where it was if this
+// fails, unless another thread has just filled that slot.
+int cap_table_move(struct capability_table* src_table, cap_ptr_t src_slot,
+                   struct capability_table* dest_table, cap_ptr_t dest_slot,
                    cap_ptr_t* out_assigned_slot);

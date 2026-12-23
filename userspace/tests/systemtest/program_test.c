@@ -4,7 +4,7 @@
 #include <vm.h>
 #include <program/program.h>
 
-// More than the capability slots of a process, to show whether any are leaked.
+// Many, to show whether anything is leaked.
 #define ROUNDS 70
 
 int program_test(const void* elf, size_t elf_size) {

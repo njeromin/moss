@@ -22,6 +22,9 @@
 #define FIFO 16
 #define QUEUE 4
 #define PAGE_OFFSET 0x100
+// Slots of the channels to clients, which come one after the other.
+#define FIRST_CLIENT 20
+#define CLIENTS 4
 
 static struct serial_setup setup_message;
 static uint8_t register_pages[8192];
@@ -51,7 +54,12 @@ static bool client_stuck;
 // Until the driver cannot take any more input.
 static bool client_very_stuck;
 static unsigned times_full;
+// The one whose turn it is has closed its channel.
 static bool client_gone;
+static bool setup_read;
+static unsigned offered;
+static unsigned accepted;
+static unsigned served;
 
 // Channel to the driver, with messages of varying sizes.
 static size_t queued_sizes[QUEUE];
@@ -59,6 +67,11 @@ static size_t queued;
 static uint64_t signals;
 static unsigned out_of_memory;
 static unsigned accesses;
+
+// Whether the last client has gone, after which the control channel closes.
+static bool all_gone(void) {
+  return served == CLIENTS || (served == CLIENTS - 1 && client_gone);
+}
 
 static uint8_t pattern(size_t index) {
   return (uint8_t)(index * 7 + index / 251);
@@ -97,7 +110,7 @@ static void pass_time(void) {
   }
   // Whoever is typing stops while the port is full, as QEMU does.
   // Input which nobody wants must not keep the rest of the output from being sent.
-  size_t limit = client_gone ? TOTAL + 500 : TOTAL;
+  size_t limit = all_gone() ? TOTAL + 500 : TOTAL;
   if (typed < limit && receive_count < FIFO && rand() % 3 == 0) {
     receive_fifo[receive_count++] = pattern(typed++);
   }
@@ -191,13 +204,15 @@ int sys_memory_range_info(uint32_t slot, uint32_t field, size_t* value) {
 }
 
 int sys_cap_delete(uint32_t slot) {
-  assert(slot == SERIAL_DRIVER_SLOT_SETUP);
+  assert(slot == FIRST_CLIENT + served && client_gone && queued == 0);
+  ++served;
+  client_gone = client_stuck = client_very_stuck = false;
   return SYS_OK;
 }
 
 int sys_channel_write(uint32_t slot, const void* data, size_t size,
                       const uint32_t* caps, size_t cap_count) {
-  assert(slot == SERIAL_DRIVER_SLOT_CLIENT && caps == NULL && cap_count == 0);
+  assert(slot == FIRST_CLIENT + served && caps == NULL && cap_count == 0);
   assert(size != 0 && size <= SERIAL_MAX_INPUT);
   if (client_gone) {
     return SYS_ERR_PEER_CLOSED;
@@ -221,15 +236,25 @@ int sys_channel_write(uint32_t slot, const void* data, size_t size,
 
 int sys_channel_read(uint32_t slot, void* data, size_t max_size, size_t* size,
                      uint32_t* caps, size_t max_caps, size_t* cap_count) {
-  (void)caps;
-  (void)max_caps;
   *cap_count = 0;
-  if (slot == SERIAL_DRIVER_SLOT_SETUP) {
+  if (slot == SERIAL_DRIVER_SLOT_CONTROL && setup_read) {
+    if (accepted == offered) {
+      return all_gone() ? SYS_ERR_PEER_CLOSED : SYS_ERR_WOULD_BLOCK;
+    }
+    assert(max_caps == 1 && accepted == served);
+    caps[0] = FIRST_CLIENT + accepted++;
+    *cap_count = 1;
+    *size = 0;
+    return SYS_OK;
+  }
+  if (slot == SERIAL_DRIVER_SLOT_CONTROL) {
+    setup_read = true;
     assert(max_size == sizeof(setup_message));
     memcpy(data, &setup_message, sizeof(setup_message));
     *size = sizeof(setup_message);
     return SYS_OK;
   }
+  assert(slot == FIRST_CLIENT + served);
   if (queued == 0) {
     return client_gone ? SYS_ERR_PEER_CLOSED : SYS_ERR_WOULD_BLOCK;
   }
@@ -246,9 +271,17 @@ int sys_channel_read(uint32_t slot, void* data, size_t max_size, size_t* size,
 
 int sys_channel_bind(uint32_t slot, uint32_t wanted, uint32_t notification,
                      uint64_t bits) {
-  assert(slot == SERIAL_DRIVER_SLOT_CLIENT && notification == 99);
+  assert(notification == 99);
+  if (slot == SERIAL_DRIVER_SLOT_CONTROL) {
+    assert(wanted == (SIGNAL_READABLE | SIGNAL_PEER_CLOSED));
+    assert(bits == WAKE_CONTROL);
+    signals |= WAKE_CONTROL;
+    return SYS_OK;
+  }
+  assert(slot == FIRST_CLIENT + served);
   assert(wanted == (SIGNAL_READABLE | SIGNAL_WRITABLE | SIGNAL_PEER_CLOSED));
   assert(bits == WAKE_CLIENT);
+  signals |= WAKE_CLIENT;
   return SYS_OK;
 }
 
@@ -283,6 +316,18 @@ static size_t queued_total(void) {
 }
 
 static void run_client(void) {
+  if (offered < CLIENTS && rand() % 2000 == 0) {
+    ++offered;
+    signals |= WAKE_CONTROL;
+  }
+  if (offered <= served || client_gone) {
+    return;
+  }
+  if (served < CLIENTS - 1 && rand() % 2000 == 0) {
+    client_gone = true;  // What it has sent is still to be printed.
+    signals |= WAKE_CLIENT;
+    return;
+  }
   if (client_very_stuck && (typed == TOTAL || (input_count == INPUT_SIZE &&
                                                receive_count == FIFO))) {
     client_very_stuck = false;
@@ -299,9 +344,9 @@ static void run_client(void) {
         size < output_total - total ? size : output_total - total;
     signals |= WAKE_CLIENT;
   }
-  if (!client_gone && total == output_total && delivered == TOTAL) {
+  if (served == CLIENTS - 1 && total == output_total && delivered == TOTAL) {
     client_gone = true;
-    signals |= WAKE_CLIENT;
+    signals |= WAKE_CLIENT | WAKE_CONTROL;
   }
 }
 
@@ -344,7 +389,10 @@ static void reset(void) {
   queued = 0;
   signals = 0;
   input_first = input_count = output_sent = output_size = 0;
-  closed = false;
+  client = CAP_SLOT_NULL;
+  client_closed = control_closed = false;
+  setup_read = false;
+  offered = accepted = served = 0;
   enabled = 0;
 }
 
@@ -362,7 +410,7 @@ int main(void) {
       setup_message.register_width = 4;
     }
     assert(driver_main() == 0);
-    assert(delivered == TOTAL && requested == output_total);
+    assert(served == CLIENTS && delivered == TOTAL && requested == output_total);
     // The last bytes leave after the driver has stopped.
     while (transmit_count != 0) {
       pass_time();
