@@ -14,7 +14,7 @@ target_link_libraries(libservices PUBLIC
     libpci
     libprogram
     libserial
-    libc
+    libmoss
     userspace_options
     common
 )

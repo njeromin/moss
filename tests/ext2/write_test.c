@@ -4,7 +4,7 @@
  from the repository root, once for each block size, with a directory for images:
  cc -std=gnu11 -g -O1 -Wall -Wextra -Werror \
  -fsanitize=undefined -fsanitize-undefined-trap-on-error \
- -Iuserspace/services/ext2d -Iuserspace/libfsd/include tests/ext2/write_test.c \
+ -Iuserspace/services/ext2d -Iuserspace/libs/libfsd/include tests/ext2/write_test.c \
  tests/ext2/disk.c userspace/services/ext2d/ext2.c \
  userspace/services/ext2d/write.c \
  -o /tmp/ext2_write_test && /tmp/ext2_write_test /tmp 1024 [seed]

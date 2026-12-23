@@ -1,8 +1,8 @@
 /* Host test of malloc. Run from the repository root:
  cc -std=gnu11 -g -O1 -Wall -Wextra -Werror -pthread \
  -fsanitize=undefined -fsanitize-undefined-trap-on-error \
- -Itests/libc/include -Icommon/include -idirafter userspace/libc/include \
- -idirafter userspace/libsyscall/include \
+ -Itests/libc/include -Icommon/include -idirafter userspace/libs/libmoss/include \
+ -idirafter userspace/libs/libsyscall/include \
  tests/libc/malloc_test.c -o /tmp/malloc_test && /tmp/malloc_test
  */
 #include <assert.h>
@@ -27,7 +27,7 @@
 #define calloc os_calloc
 #define free os_free
 #define realloc os_realloc
-#include "../../userspace/libc/src/malloc.c"
+#include "../../userspace/libs/libmoss/src/malloc.c"
 
 #define POINTERS 600
 #define STEPS 300000

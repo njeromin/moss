@@ -7,7 +7,7 @@ target_include_directories(libblk PUBLIC
 )
 
 target_link_libraries(libblk PUBLIC
-    libc
+    libmoss
     userspace_options
     common
 )

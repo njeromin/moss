@@ -25,46 +25,46 @@ elseif(OS_ARCH STREQUAL "aarch64")
         -mgeneral-regs-only)
 endif()
 
-set(USERSPACE_LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/linker.ld")
+set(USERSPACE_LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/libs/libmoss/linker.ld")
 target_link_options(userspace_options INTERFACE "LINKER:-T,${USERSPACE_LINKER_SCRIPT}")
 target_include_directories(userspace_options INTERFACE
-    "${CMAKE_CURRENT_SOURCE_DIR}/libc/include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/libsyscall/include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/libfsd/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/libs/libmoss/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/libs/libsyscall/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/libs/libfsd/include"
 )
 target_link_libraries(userspace_options INTERFACE common)
 
-add_library(libc STATIC
-    libc/src/exit.c
-    libc/src/log.c
-    libc/src/malloc.c
-    libc/src/memory_range.c
-    libc/src/string.c
-    libc/src/memory.c
-    libc/src/vm.c
+add_library(libmoss STATIC
+    libs/libmoss/src/exit.c
+    libs/libmoss/src/log.c
+    libs/libmoss/src/malloc.c
+    libs/libmoss/src/memory_range.c
+    libs/libmoss/src/string.c
+    libs/libmoss/src/memory.c
+    libs/libmoss/src/vm.c
 )
-target_link_libraries(libc PUBLIC userspace_options)
+target_link_libraries(libmoss PUBLIC userspace_options)
 
-add_library(userspace_crt OBJECT libc/crt0.S)
+add_library(userspace_crt OBJECT libs/libmoss/crt0.S)
 target_link_libraries(userspace_crt PUBLIC userspace_options)
 
 find_program(PYTHON NAMES python3 python REQUIRED)
 
 # User-space libraries and program subdirectories
-add_subdirectory(libfsd)
-add_subdirectory(libprogram)
-add_subdirectory(libpci)
-add_subdirectory(libblk)
-add_subdirectory(libserial)
-add_subdirectory(libservices)
+add_subdirectory(libs/libfsd)
+add_subdirectory(libs/libprogram)
+add_subdirectory(libs/libpci)
+add_subdirectory(libs/libblk)
+add_subdirectory(libs/libserial)
+add_subdirectory(libs/libservices)
 add_subdirectory(services/initd)
 add_subdirectory(services/ext2d)
 add_subdirectory(services/goldfishrtcd)
 add_subdirectory(services/ns16550d)
 add_subdirectory(services/pcid)
-add_subdirectory(services/shell)
 add_subdirectory(services/virtioblkd)
 add_subdirectory(programs/hello)
+add_subdirectory(programs/shell)
 add_subdirectory(tests/systemtest)
 add_subdirectory(tests/testchild)
 add_subdirectory(tests/testconsole)

@@ -1,5 +1,5 @@
 /* Run with:
- * cc -std=gnu11 -Wall -Wextra -fsanitize=undefined -fsanitize-undefined-trap-on-error -Iuserspace/services/shell tests/shell/text_test.c userspace/services/shell/text.c -o /tmp/text_test && /tmp/text_test
+ * cc -std=gnu11 -Wall -Wextra -fsanitize=undefined -fsanitize-undefined-trap-on-error -Iuserspace/programs/shell tests/shell/text_test.c userspace/programs/shell/text.c -o /tmp/text_test && /tmp/text_test
  */
 #include <assert.h>
 #include <limits.h>

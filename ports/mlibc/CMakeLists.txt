@@ -1,6 +1,6 @@
 # mlibc is a C library with most of POSIX, for programs which are not part of this
 # system. It is built with its own build system, Meson, and installed in the sysroot.
-# Link programs with the mlibc target. Those must not use the smaller libc, which uses
+# Link programs with the mlibc target. Those must not use libmoss, which uses
 # another ABI without floating point.
 if(MESON AND NOT EXISTS "${MESON}")
     unset(MESON CACHE)
@@ -31,10 +31,10 @@ set(target_flags
     -mcmodel=medany -mno-relax -fno-pic -fno-pie)
 set(system_includes
     "${PROJECT_SOURCE_DIR}/common/include"
-    "${PROJECT_SOURCE_DIR}/userspace/libsyscall/include"
-    "${PROJECT_SOURCE_DIR}/userspace/libfsd/include"
-    "${PROJECT_SOURCE_DIR}/userspace/libprogram/include"
-    "${PROJECT_SOURCE_DIR}/userspace/libserial/include")
+    "${PROJECT_SOURCE_DIR}/userspace/libs/libsyscall/include"
+    "${PROJECT_SOURCE_DIR}/userspace/libs/libfsd/include"
+    "${PROJECT_SOURCE_DIR}/userspace/libs/libprogram/include"
+    "${PROJECT_SOURCE_DIR}/userspace/libs/libserial/include")
 
 set(command_flags ${target_flags})
 foreach(directory IN LISTS system_includes)
@@ -77,13 +77,13 @@ ExternalProject_Add_StepDependencies(mlibc_build configure "${cross_file}"
 set(userspace "${PROJECT_SOURCE_DIR}/userspace")
 add_library(mlibc_system STATIC
     "${PROJECT_SOURCE_DIR}/common/memory.c"
-    "${userspace}/libc/src/vm.c"
-    "${userspace}/libfsd/src/client.c"
-    "${userspace}/libprogram/src/console.c"
-    "${userspace}/libprogram/src/program.c"
-    "${userspace}/libserial/src/client.c")
+    "${userspace}/libs/libmoss/src/vm.c"
+    "${userspace}/libs/libfsd/src/client.c"
+    "${userspace}/libs/libprogram/src/console.c"
+    "${userspace}/libs/libprogram/src/program.c"
+    "${userspace}/libs/libserial/src/client.c")
 target_include_directories(mlibc_system PRIVATE
-    ${system_includes} "${userspace}/libc/include")
+    ${system_includes} "${userspace}/libs/libmoss/include")
 target_compile_options(mlibc_system PRIVATE
     ${target_flags} -ffreestanding -nostdlibinc -Wall -Wextra)
 

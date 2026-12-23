@@ -8,7 +8,7 @@ target_include_directories(libprogram PUBLIC
 )
 
 target_link_libraries(libprogram PUBLIC
-    libc
+    libmoss
     userspace_options
     common
 )

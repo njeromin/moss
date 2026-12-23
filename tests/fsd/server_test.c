@@ -2,9 +2,9 @@
  repository root:
  cc -std=gnu11 -g -O1 -Wall -Wextra -Werror \
  -fsanitize=undefined -fsanitize-undefined-trap-on-error \
- -Itests/fsd/include -Iuserspace/libfsd/include -Icommon/include \
- tests/fsd/server_test.c userspace/libfsd/src/server.c \
- userspace/libfsd/src/client.c common/memory.c common/strings.c \
+ -Itests/fsd/include -Iuserspace/libs/libfsd/include -Icommon/include \
+ tests/fsd/server_test.c userspace/libs/libfsd/src/server.c \
+ userspace/libs/libfsd/src/client.c common/memory.c common/strings.c \
  -o /tmp/fsd_server_test && /tmp/fsd_server_test
  */
 #include <assert.h>

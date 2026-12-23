@@ -4,7 +4,7 @@ A capability-based, preemptive microkernel written in C targeting 64-bit archite
 
 ## Building
 
-The project uses standard CMake presets.
+The project uses CMake presets for building.
 
 ```sh
 cmake --preset riscv64-debug
@@ -21,7 +21,7 @@ Run the kernel and bundled initramfs directly using the preconfigured CMake targ
 cmake --build --preset riscv64-debug --target run
 ```
 
-This starts a shell; type `help` for its commands. It runs programs from the `/bin` directory of an ext2 disk.
+This starts a shell, type `help` for its commands. It runs programs from the `/bin` directory of an ext2 disk.
 
 The `run` and `debug` targets use `disk.img` in the build directory. It is made the first time, with the files in `userspace/disk`, and its programs are updated each time. Everything else that is written to it is kept, until the image is deleted. This needs `mke2fs`, `e2fsck` and `debugfs`.
 

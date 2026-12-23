@@ -4,7 +4,7 @@
  python3 tests/ext2/test_image.py create /tmp/ext2 && \
  cc -std=gnu11 -g -O1 -Wall -Wextra -Werror \
  -fsanitize=undefined -fsanitize-undefined-trap-on-error \
- -Iuserspace/services/ext2d -Iuserspace/libfsd/include tests/ext2/ext2_test.c \
+ -Iuserspace/services/ext2d -Iuserspace/libs/libfsd/include tests/ext2/ext2_test.c \
  userspace/services/ext2d/ext2.c -o /tmp/ext2_test && /tmp/ext2_test /tmp/ext2
  */
 #include <assert.h>

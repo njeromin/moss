@@ -8,7 +8,7 @@ target_include_directories(libfsd PUBLIC
 )
 
 target_link_libraries(libfsd PUBLIC
-    libc
+    libmoss
     userspace_options
     common
 )

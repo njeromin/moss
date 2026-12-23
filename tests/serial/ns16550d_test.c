@@ -3,9 +3,9 @@
  root:
  cc -std=gnu11 -g -O1 -Wall -Wextra -Werror \
  -fsanitize=undefined -fsanitize-undefined-trap-on-error \
- -Itests/serial/include -Icommon/include -Iuserspace/libserial/include \
- -Iuserspace/services/ns16550d -idirafter userspace/libc/include \
- -idirafter userspace/libsyscall/include \
+ -Itests/serial/include -Icommon/include -Iuserspace/libs/libserial/include \
+ -Iuserspace/services/ns16550d -idirafter userspace/libs/libmoss/include \
+ -idirafter userspace/libs/libsyscall/include \
  tests/serial/ns16550d_test.c -o /tmp/ns16550d_test && /tmp/ns16550d_test
  */
 #include <assert.h>

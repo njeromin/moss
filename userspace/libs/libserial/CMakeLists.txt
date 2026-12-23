@@ -7,7 +7,7 @@ target_include_directories(libserial PUBLIC
 )
 
 target_link_libraries(libserial PUBLIC
-    libc
+    libmoss
     userspace_options
     common
 )

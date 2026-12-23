@@ -1,5 +1,5 @@
 add_executable(testconsole main.c)
-target_link_libraries(testconsole PRIVATE libfsd libprogram libserial libc userspace_options userspace_crt)
+target_link_libraries(testconsole PRIVATE libfsd libprogram libserial libmoss userspace_options userspace_crt)
 set_target_properties(testconsole PROPERTIES SUFFIX .elf
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/userspace")
 set_property(TARGET testconsole APPEND PROPERTY LINK_DEPENDS "${USERSPACE_LINKER_SCRIPT}")

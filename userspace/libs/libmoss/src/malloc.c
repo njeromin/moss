@@ -68,7 +68,7 @@ static void unlock(void) {
 }
 
 static _Noreturn void corrupted(void) {
-  log_line("libc: bad free, or memory overwritten outside an allocation");
+  log_line("libmoss: bad free, or memory overwritten outside an allocation");
   // Unlike sys_exit, this ends all threads.
   __builtin_trap();
 }
