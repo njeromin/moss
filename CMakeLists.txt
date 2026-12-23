@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.26)
 
 # Select a cross toolchain before CMake detects any compilers.
 set(OS_ARCH riscv64 CACHE STRING "Target architecture")
@@ -60,6 +60,8 @@ endif()
 set(INITRAMFS_ARCHIVE "${PROJECT_BINARY_DIR}/initramfs.cpio" CACHE FILEPATH
     "Path to generated initramfs CPIO archive")
 
+add_subdirectory(ports/mlibc)
+add_subdirectory(ports/lua)
 add_subdirectory(userspace)
 add_subdirectory(kernel)
 

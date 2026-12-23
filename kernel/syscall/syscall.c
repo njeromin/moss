@@ -5,6 +5,7 @@
 #include <arch/memory/layout.h>
 #include <arch/memory/paging.h>
 #include <arch/smp.h>
+#include <arch/timer.h>
 #include <asm/paging_info.h>
 #include <asm/trap_layout.h>
 #include <common/memory.h>
@@ -20,6 +21,7 @@
 #include <dma/dma.h>
 #include <dma/frame.h>
 #include <ipc/channel.h>
+#include <ipc/futex.h>
 #include <ipc/notification.h>
 #include <irq/irq.h>
 #include <pci/host_bridge.h>
@@ -104,6 +106,36 @@ void syscall_handler(size_t syscall_num,
         } else {
           *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
         }
+        break;
+      }
+
+    case SYSCALL_CLOCK_GET:
+      {
+        *ret1 = (trap_register_t)arch_timer_get_nanos();
+        break;
+      }
+
+    case SYSCALL_CLOCK_FREQUENCY:
+      {
+        *ret1 = (trap_register_t)arch_timer_get_frequency();
+        break;
+      }
+
+    case SYSCALL_FUTEX_WAIT:
+      {
+        // Does not return here if it blocks.
+        *ret0 = (trap_register_t)futex_wait(
+            &caller_proc->futexes, &caller_proc->memory_space,
+            (uintptr_t)args[0], (uint32_t)args[1], (uint64_t)args[2]);
+        break;
+      }
+
+    case SYSCALL_FUTEX_WAKE:
+      {
+        size_t woken;
+        *ret0 = (trap_register_t)futex_wake(
+            &caller_proc->futexes, (uintptr_t)args[0], (size_t)args[1], &woken);
+        *ret1 = (trap_register_t)woken;
         break;
       }
 

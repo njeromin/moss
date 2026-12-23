@@ -7,17 +7,18 @@
 
 #if defined(__riscv)
 
+// The kernel always writes both a0 and a1, and keeps every other register.
 static inline long _syscall0(long num) {
   register long a7 __asm__("a7") = num;
   register long a0 __asm__("a0");
-  __asm__ volatile("ecall" : "=r"(a0) : "r"(a7) : "memory");
+  __asm__ volatile("ecall" : "=r"(a0) : "r"(a7) : "a1", "memory");
   return a0;
 }
 
 static inline long _syscall1(long num, long a0) {
   register long a7 __asm__("a7") = num;
   register long r0 __asm__("a0") = a0;
-  __asm__ volatile("ecall" : "+r"(r0) : "r"(a7) : "memory");
+  __asm__ volatile("ecall" : "+r"(r0) : "r"(a7) : "a1", "memory");
   return r0;
 }
 
@@ -328,6 +329,40 @@ static inline int sys_cpu_info(uint32_t field, size_t* value) {
   long res = _syscall2(SYSCALL_CPU_INFO, (long)field, 0, &r1);
   if (res == SYS_OK && value != NULL) {
     *value = (size_t)r1;
+  }
+  return (int)res;
+}
+
+static inline int sys_clock_get(uint64_t* nanoseconds) {
+  long r1 = 0;
+  long res = _syscall2(SYSCALL_CLOCK_GET, 0, 0, &r1);
+  if (res == SYS_OK && nanoseconds != NULL) {
+    *nanoseconds = (uint64_t)r1;
+  }
+  return (int)res;
+}
+
+static inline int sys_clock_frequency(uint64_t* hertz) {
+  long r1 = 0;
+  long res = _syscall2(SYSCALL_CLOCK_FREQUENCY, 0, 0, &r1);
+  if (res == SYS_OK && hertz != NULL) {
+    *hertz = (uint64_t)r1;
+  }
+  return (int)res;
+}
+
+static inline int sys_futex_wait(const uint32_t* word, uint32_t expected,
+                                 uint64_t timeout_ns) {
+  return (int)_syscall3(SYSCALL_FUTEX_WAIT, (long)word, (long)expected,
+                        (long)timeout_ns);
+}
+
+static inline int sys_futex_wake(const uint32_t* word, size_t count,
+                                 size_t* woken) {
+  long r1 = 0;
+  long res = _syscall2(SYSCALL_FUTEX_WAKE, (long)word, (long)count, &r1);
+  if (res == SYS_OK && woken != NULL) {
+    *woken = (size_t)r1;
   }
   return (int)res;
 }

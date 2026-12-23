@@ -2,6 +2,7 @@
  cc -std=gnu11 -g -O1 -Wall -Wextra -Werror -pthread \
  -fsanitize=undefined -fsanitize-undefined-trap-on-error \
  -Itests/libc/include -Icommon/include -idirafter userspace/libc/include \
+ -idirafter userspace/libsyscall/include \
  tests/libc/malloc_test.c -o /tmp/malloc_test && /tmp/malloc_test
  */
 #include <assert.h>

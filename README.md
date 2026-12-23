@@ -34,3 +34,11 @@ mkdir -p /path/to/directory/bin
 cp build/riscv64-debug/userspace/hello.elf /path/to/directory/bin/hello
 mke2fs -t ext2 -d /path/to/directory /path/to/disk.img 64M
 ```
+
+### Programs with a standard C library
+
+[mlibc](https://github.com/managarm/mlibc) is used to run programs written for POSIX. It is downloaded and built if [Meson](https://mesonbuild.com) 1.3 or newer, Ninja and Git are installed, and left out otherwise. The port is in `ports/mlibc`, and `userspace/tests/mlibctest` shows how to build a program with it.
+
+The Lua interpreter is built with it, as `userspace/lua.elf`. Copy that to `/bin/lua` on a disk, then type `lua` for a prompt or `lua script.lua` to run a script.
+
+There is no `fork`, dynamic linking or date yet, and files can only be read.

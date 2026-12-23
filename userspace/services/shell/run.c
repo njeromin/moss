@@ -9,7 +9,6 @@
 #include "console.h"
 
 #define MAX_PROGRAM_SIZE (16 * 1024 * 1024)
-#define MEMORY_LIMIT (64 * 1024 * 1024)
 // How long to wait for a program to be gone after stopping it.
 #define STOP_NS 1000000000ULL
 
@@ -183,7 +182,8 @@ const char* run(uint32_t file, uint64_t file_size, uint32_t directory,
     return problem;
   }
   struct program program;
-  int err = program_load(contents, size, 0, MEMORY_LIMIT, &program);
+  // It can use all memory which is not reserved for the shell or the services.
+  int err = program_load(contents, size, 0, MEMORY_UNLIMITED, &program);
   free(contents);
   if (err != SYS_OK) {
     fsd_client_close(directory);

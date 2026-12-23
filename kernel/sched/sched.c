@@ -57,6 +57,7 @@ static void activate_task(struct sched_worker* sched, struct task* task,
 
   // Switch address space.
   vmm_switch_space(&task->process->memory_space.vmm);
+  arch_user_fp_load(task->trap_frame, &task->fp_state);
 
   program_timer(task);
 }
@@ -271,6 +272,8 @@ void sched_preempt(void) {
     return;
   }
 
+  // Only this CPU takes tasks from its queue, so nothing can run it before this.
+  arch_user_fp_save(current->trap_frame, &current->fp_state);
   activate_task(sched, next, cpu_id);
   arch_user_enter(next->trap_frame);
 }
@@ -308,7 +311,9 @@ _Noreturn void sched_block_current(enum task_state block_state,
                                    void (*release)(void* object),
                                    void* object) {
   struct sched_worker* sched = &scheds[arch_cpu_logical_id()];
-  sched->current_task->state = block_state;
+  struct task* current = sched->current_task;
+  arch_user_fp_save(current->trap_frame, &current->fp_state);
+  current->state = block_state;
   sched->blocked_lock = lock;
   sched->blocked_release = release;
   sched->blocked_object = object;

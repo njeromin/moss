@@ -17,6 +17,12 @@
 #define CPU_INFO_COUNT 0
 // Where the caller was running, which may have changed by the time it looks.
 #define CPU_INFO_CURRENT 1
+// Get the time since the machine started in nanoseconds, which is the same on all
+// CPUs and never goes back.
+#define SYSCALL_CLOCK_GET 0x05
+// Get how often per second the counter behind that clock advances. On RISC-V, processes
+// can read it with rdtime.
+#define SYSCALL_CLOCK_FREQUENCY 0x06
 
 // Memory & Address Space Syscalls
 // Create a process, which can use up to a limit of memory in bytes. It pays for what
@@ -182,6 +188,17 @@ struct channel_call {
 // Let the interrupt fire. Needed once after binding it, and then after handling
 // each interrupt. If the device is still interrupting, it fires again at once.
 #define SYSCALL_IRQ_ACK 0x73
+
+// Futex Syscalls. These let threads of one process sleep until a word of 32 bits in
+// its memory changes. They go by address, so they do not work between processes, even
+// for shared memory.
+// Sleep until woken, if the word has the expected value. Fails with
+// SYS_ERR_WOULD_BLOCK if it does not. Whoever changes the word first and then wakes
+// its waiters does not miss any.
+#define SYSCALL_FUTEX_WAIT 0x80
+// Wake up to a number of threads, and get how many there were.
+#define SYSCALL_FUTEX_WAKE 0x81
+#define FUTEX_WAKE_ALL SIZE_MAX
 
 // Timeouts are in nanoseconds. Zero never blocks.
 #define TIMEOUT_FOREVER UINT64_MAX

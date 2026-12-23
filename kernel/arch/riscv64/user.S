@@ -59,3 +59,45 @@ arch_user_enter:
 
   sret
 .size arch_user_enter, . - arch_user_enter
+
+// The rest of the kernel is built without floating point.
+.option push
+.option arch, +d
+
+.macro for_each_fp_register instruction
+  .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+  \instruction f\n, FP_REGISTER(\n)(a0)
+  .endr
+.endm
+
+.equ SSTATUS_FS, (3 << 13)
+
+// a0 holds pointer to struct fp_state. These leave sstatus.FS on until the next
+// return to user mode sets that of the task.
+.globl riscv_fp_save
+.type riscv_fp_save, @function
+.balign 4
+riscv_fp_save:
+  lpad 0
+  li t0, SSTATUS_FS
+  csrs sstatus, t0
+  for_each_fp_register fsd
+  frcsr t0
+  sd t0, FP_FCSR(a0)
+  ret
+.size riscv_fp_save, . - riscv_fp_save
+
+.globl riscv_fp_load
+.type riscv_fp_load, @function
+.balign 4
+riscv_fp_load:
+  lpad 0
+  li t0, SSTATUS_FS
+  csrs sstatus, t0
+  for_each_fp_register fld
+  ld t0, FP_FCSR(a0)
+  fscsr t0
+  ret
+.size riscv_fp_load, . - riscv_fp_load
+
+.option pop

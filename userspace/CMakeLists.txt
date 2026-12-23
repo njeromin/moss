@@ -29,6 +29,7 @@ set(USERSPACE_LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/linker.ld")
 target_link_options(userspace_options INTERFACE "LINKER:-T,${USERSPACE_LINKER_SCRIPT}")
 target_include_directories(userspace_options INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/libc/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/libsyscall/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/libfsd/include"
 )
 target_link_libraries(userspace_options INTERFACE common)
@@ -66,6 +67,9 @@ add_subdirectory(programs/hello)
 add_subdirectory(tests/systemtest)
 add_subdirectory(tests/testchild)
 add_subdirectory(tests/testconsole)
+if(TARGET mlibc)
+    add_subdirectory(tests/mlibctest)
+endif()
 
 set(INITRAMFS_ARCHIVE "${PROJECT_BINARY_DIR}/initramfs.cpio" CACHE FILEPATH
     "Path to generated initramfs CPIO archive")

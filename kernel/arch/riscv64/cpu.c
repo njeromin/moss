@@ -24,6 +24,10 @@ struct cpu_features {
 static struct cpu_features features;
 
 static void configure_cpu_features(void) {
+  // Let user mode read the time, but not count cycles or instructions. Firmware may
+  // have left this either way.
+  __asm__ volatile("csrw scounteren, %0" : : "r"(1ULL << 1));
+
   if (!features.probed) {
     uint64_t orig_sstatus;
     __asm__ volatile("csrr %0, sstatus" : "=r"(orig_sstatus));

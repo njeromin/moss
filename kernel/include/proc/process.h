@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <memory/user_space.h>
 #include <sync/spinlock.h>
+#include <ipc/futex.h>
 #include <proc/capabilities.h>
 
 struct memory_budget;
@@ -33,6 +34,7 @@ struct process {
 
   struct user_space memory_space;
   struct capability_table capabilities;
+  struct futexes futexes;
 
   struct process* next_unused;  // While waiting to be destroyed.
 };

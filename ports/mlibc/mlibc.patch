@@ -1,0 +1,659 @@
+diff --git a/meson.build b/meson.build
+index 7d93d6b..0be42db 100644
+--- a/meson.build
++++ b/meson.build
+@@ -350,6 +350,15 @@ elif host_machine.system() == 'cryptix'
+ 	libc_include_dirs += include_directories('sysdeps/cryptix/include')
+ 	internal_conf.set10('MLIBC_MMAP_ALLOCATE_DSO', true)
+ 	subdir('sysdeps/cryptix')
++elif host_machine.system() == 'os'
++	rtld_include_dirs += include_directories('sysdeps/os/include', 'abis/os')
++	libc_include_dirs += include_directories('sysdeps/os/include', 'abis/os')
++	if not no_headers
++		install_subdir('abis/linux',
++			install_dir: get_option('includedir') / 'abi-bits',
++			strip_directory: true)
++	endif
++	subdir('sysdeps/os')
+ # ANCHOR: demo-sysdeps
+ elif host_machine.system() == 'demo'
+ 	subdir('sysdeps/demo')
+@@ -693,7 +702,7 @@ if not headers_only
+ 			dependencies: freestanding_c_hdrs_dep,
+ 			override_options: ['b_lto=false', 'b_sanitize=none', 'werror=false'],
+ 			pic: true,
+-			install: false,
++			install: true,
+ 		)
+ 		rtlib_deps += declare_dependency(
+ 			link_with: freestanding_lgrt_lib,
+diff --git a/options/ansi/generic/file-io.cpp b/options/ansi/generic/file-io.cpp
+index 3fca367..f9d3560 100644
+--- a/options/ansi/generic/file-io.cpp
++++ b/options/ansi/generic/file-io.cpp
+@@ -133,7 +133,7 @@ int abstract_file::read(char *buffer, size_t max_size, size_t *actual_size) {
+ 		}
+ 	}
+ 
+-	if(globallyDisableBuffering || _bufmode == buffer_mode::no_buffer) {
++	if(globallyDisableBuffering || _bufmode == buffer_mode::no_buffer || !_ensure_allocation()) {
+ 		size_t io_size;
+ 		if(int e = io_read(buffer, max_size, &io_size); e) {
+ 			__status_bits |= __MLIBC_ERROR_BIT;
+@@ -154,7 +154,6 @@ int abstract_file::read(char *buffer, size_t max_size, size_t *actual_size) {
+ 			return e;
+ 
+ 		// Perform a read-ahead.
+-		_ensure_allocation();
+ 		size_t io_size;
+ 		if(int e = io_read(__buffer_ptr, __buffer_size, &io_size); e) {
+ 			__status_bits |= __MLIBC_ERROR_BIT;
+@@ -194,7 +193,7 @@ int abstract_file::write(const char *buffer, size_t max_size, size_t *actual_siz
+ 
+ 	if(int e = _init_bufmode(); e)
+ 		return e;
+-	if(globallyDisableBuffering || _bufmode == buffer_mode::no_buffer) {
++	if(globallyDisableBuffering || _bufmode == buffer_mode::no_buffer || !_ensure_allocation()) {
+ 		__io_mode = 1;
+ 
+ 		// As we do not buffer, nothing can be dirty.
+@@ -233,7 +232,6 @@ int abstract_file::write(const char *buffer, size_t max_size, size_t *actual_siz
+ 	__ensure(chunk);
+ 
+ 	// Buffer data (without necessarily performing I/O).
+-	_ensure_allocation();
+ 	memcpy(__buffer_ptr + __offset, buffer, chunk);
+ 
+ 	if(__dirty_begin != __dirty_end) {
+@@ -261,7 +259,8 @@ int abstract_file::unget(char c) {
+ 		// This can happen if the file is unbuffered, but we still need
+ 		// a space to store ungetc'd data.
+ 		__ensure(!__buffer_ptr);
+-		_ensure_allocation();
++		if(!_ensure_allocation())
++			return EOF;
+ 		__ensure(__unget_ptr);
+ 	}
+ 
+@@ -479,13 +478,16 @@ int abstract_file::_reset() {
+ }
+ 
+ // This may still be called when buffering is disabled, for ungetc.
+-void abstract_file::_ensure_allocation() {
++bool abstract_file::_ensure_allocation() {
+ 	if(__buffer_ptr)
+-		return;
++		return true;
+ 
+ 	auto ptr = getAllocator().allocate(__buffer_size + ungetBufferSize);
++	if(!ptr)
++		return false;
+ 	__buffer_ptr = reinterpret_cast<char *>(ptr) + ungetBufferSize;
+ 	__unget_ptr = __buffer_ptr;
++	return true;
+ }
+ 
+ // --------------------------------------------------------------------------------------
+diff --git a/options/ansi/generic/stdio.cpp b/options/ansi/generic/stdio.cpp
+index c195243..2439479 100644
+--- a/options/ansi/generic/stdio.cpp
++++ b/options/ansi/generic/stdio.cpp
+@@ -16,6 +16,7 @@
+ #include <frg/expected.hpp>
+ #include <frg/mutex.hpp>
+ #include <frg/printf.hpp>
++#include <mlibc/float-text.hpp>
+ #include <mlibc/all-sysdeps.hpp>
+ #include <mlibc/allocator.hpp>
+ #include <mlibc/charcode.hpp>
+@@ -91,6 +92,10 @@ struct PrintfAgent {
+ 				}
+ 				break;
+ 			}
++			// These have no meaning here.
++			opts.fill_zeros = false;
++			opts.alt_conversion = false;
++			opts.precision = frg::null_opt;
+ 			frg::do_printf_chars<Char, F>(*_formatter, t, opts, szmod, _vsp);
+ 			break;
+ 		case 'S':
+@@ -101,12 +106,15 @@ struct PrintfAgent {
+ 		case 's':
+ 			// %s only supports no size or `l`
+ 			__ensure(szmod == frg::printf_size_mod::default_size || szmod == frg::printf_size_mod::long_size);
++			opts.fill_zeros = false;
++			opts.alt_conversion = false;
+ 			frg::do_printf_chars<Char, F>(*_formatter, t, opts, szmod, _vsp);
+ 			break;
+ 		case 'p':
+ 			// %p does not support any length modifiers.
+ 			__ensure(szmod == frg::printf_size_mod::default_size);
+-			frg::do_printf_chars<Char, F>(*_formatter, t, opts, szmod, _vsp);
++			opts.alt_conversion = true;
++			frg::do_printf_ints<Char, F>(*_formatter, 'x', opts, frg::printf_size_mod::long_size, _vsp, locale_opts);
+ 			break;
+ 		case 'd': case 'i': case 'o': case 'x': case 'X': case 'b': case 'B': case 'u':
+ 			__ensure(szmod != frg::printf_size_mod::longdouble_size);
+@@ -118,7 +126,10 @@ struct PrintfAgent {
+ 			__ensure(szmod != frg::printf_size_mod::longlong_size);
+ 			__ensure(szmod != frg::printf_size_mod::intmax_size);
+ 			__ensure(szmod != frg::printf_size_mod::native_size);
+-			frg::do_printf_floats<Char, F>(*_formatter, t, opts, szmod, _vsp, locale_opts);
++			if (szmod == frg::printf_size_mod::longdouble_size)
++				print_float(t, frg::pop_arg<long double>(_vsp, &opts), opts);
++			else
++				print_float(t, frg::pop_arg<double>(_vsp, &opts), opts);
+ 			break;
+ 		case 'm':
+ 			__ensure(!opts.fill_zeros);
+@@ -185,7 +196,7 @@ struct PrintfAgent {
+ 					return frg::printf_arg_type::WCHAR;
+ 				else
+ 					return frg::printf_arg_type::CHAR;
+-			case 'S': case 's': case 'n':
++			case 'S': case 's': case 'n': case 'p':
+ 				return frg::printf_arg_type::POINTER;
+ 			case 'f': case 'F': case 'g': case 'G': case 'e': case 'E': case 'a': case 'A':
+ 				return frg::printf_arg_type::DOUBLE;
+@@ -206,6 +217,25 @@ struct PrintfAgent {
+ 	}
+ 
+ private:
++	template<typename T>
++	void print_float(Char t, T value, const frg::format_options &opts) {
++		os::float_text::Options options;
++		options.width = opts.minimum_width;
++		if (opts.precision)
++			options.precision = *opts.precision;
++		options.left_justify = opts.left_justify;
++		options.always_sign = opts.always_sign;
++		options.space_sign = opts.plus_becomes_space;
++		options.alternative = opts.alt_conversion;
++		options.fill_zeros = opts.fill_zeros;
++		options.group = opts.group_thousands;
++		os::float_text::Locale<Char> locale{
++			locale_opts.decimal_point, locale_opts.thousands_sep, locale_opts.grouping,
++		};
++		os::float_text::print(value, static_cast<char>(t), options, locale,
++				[&] (Char c) { _formatter->append(c); });
++	}
++
+ 	F *_formatter;
+ 	frg::locale_options<Char> locale_opts;
+ 	frg::va_struct *_vsp;
+diff --git a/options/ansi/generic/stdlib.cpp b/options/ansi/generic/stdlib.cpp
+index a33b9a5..96d0c79 100644
+--- a/options/ansi/generic/stdlib.cpp
++++ b/options/ansi/generic/stdlib.cpp
+@@ -638,6 +638,8 @@ void free(void *ptr) {
+ 
+ void *malloc(size_t size) {
+ 	auto nptr = getAllocator().allocate(size);
++	if (!nptr)
++		errno = ENOMEM;
+ 	// TODO: Print PID only if POSIX option is enabled.
+ 	if (mlibc::globalConfig().debugMalloc)
+ 		mlibc::infoLogger() << "mlibc (PID ?): malloc() returns "
+@@ -647,6 +649,8 @@ void *malloc(size_t size) {
+ 
+ void *realloc(void *ptr, size_t size) {
+ 	auto nptr = getAllocator().reallocate(ptr, size);
++	if (!nptr && size)
++		errno = ENOMEM;
+ 	// TODO: Print PID only if POSIX option is enabled.
+ 	if (mlibc::globalConfig().debugMalloc)
+ 		mlibc::infoLogger() << "mlibc (PID ?): realloc() on "
+diff --git a/options/ansi/include/mlibc/file-io.hpp b/options/ansi/include/mlibc/file-io.hpp
+index bccdeee..9d7cd94 100644
+--- a/options/ansi/include/mlibc/file-io.hpp
++++ b/options/ansi/include/mlibc/file-io.hpp
+@@ -99,7 +99,8 @@ private:
+ 	int _write_back();
+ 	int _save_pos(bool &preserve_buffer);
+ 
+-	void _ensure_allocation();
++	// Returns false if there is not enough memory.
++	bool _ensure_allocation();
+ 
+ 	stream_type _type;
+ 	buffer_mode _bufmode;
+diff --git a/options/internal/generic/allocator.cpp b/options/internal/generic/allocator.cpp
+index 9734d08..1e7459d 100644
+--- a/options/internal/generic/allocator.cpp
++++ b/options/internal/generic/allocator.cpp
+@@ -5,6 +5,7 @@
+ #include <frg/eternal.hpp>
+ #include <mlibc/all-sysdeps.hpp>
+ #include <mlibc/allocator.hpp>
++#include <mlibc/os.hpp>
+ #include <mlibc/page_size.hpp>
+ #include <internal-config.h>
+ 
+@@ -51,6 +52,11 @@ void *ShardedSlabBasePolicy::map(size_t size) {
+ 	return ptr;
+ }
+ 
++void *ShardedSlabBasePolicy::map(size_t size, size_t alignment) {
++	void *ptr;
++	return os::allocate_aligned(size, alignment, &ptr) ? nullptr : ptr;
++}
++
+ void ShardedSlabBasePolicy::unmap(void *ptr, size_t size) {
+ 	__ensure(!mlibc::sysdep<AnonFree>(ptr, size));
+ }
+@@ -71,10 +77,11 @@ struct MemoryPoolPackage {
+ 	MemoryPool pool;
+ };
+ 
+-constinit thread_local mlibc::lazy_eternal<MemoryPoolPackage> thread_memory_pool_package;
++constinit mlibc::lazy_eternal<MemoryPoolPackage> memory_pool_package;
++constinit FutexLock memory_pool_lock;
+ 
+ MemoryPool &getMemoryPool() {
+-	return thread_memory_pool_package.get().pool;
++	return memory_pool_package.get().pool;
+ }
+ 
+ constinit mlibc::lazy_eternal<MemoryAllocator> global_allocator;
+diff --git a/options/internal/generic/threads.cpp b/options/internal/generic/threads.cpp
+index 52a8e1e..edfd524 100644
+--- a/options/internal/generic/threads.cpp
++++ b/options/internal/generic/threads.cpp
+@@ -136,7 +136,8 @@ int thread_create(struct __mlibc_thread_data **__restrict thread, const struct _
+ 	new_tcb->returnValueType = (returns_int) ? TcbThreadReturnValue::Integer : TcbThreadReturnValue::Pointer;
+ 	new_tcb->isJoinable = (attr.__detachstate == __MLIBC_THREAD_CREATE_JOINABLE);
+ 	__atomic_store_n(&new_tcb->cancelBits, 0, __ATOMIC_RELAXED);
+-	sysdep_or_panic<Clone>(mlibc::tcb_to_tp(new_tcb), &tid, stack);
++	if (int e = sysdep_or_panic<Clone>(mlibc::tcb_to_tp(new_tcb), &tid, stack); e)
++		return e;
+ 	*thread = reinterpret_cast<struct __mlibc_thread_data *>(new_tcb);
+ 
+ 	__atomic_store_n(&new_tcb->tid, tid, __ATOMIC_RELAXED);
+diff --git a/options/internal/include/mlibc/allocator.hpp b/options/internal/include/mlibc/allocator.hpp
+index d5496df..5d17d6e 100644
+--- a/options/internal/include/mlibc/allocator.hpp
++++ b/options/internal/include/mlibc/allocator.hpp
+@@ -4,6 +4,7 @@
+ #include <mlibc/lock.hpp>
+ #include <bits/ensure.h>
+ #include <frg/manual_box.hpp>
++#include <frg/mutex.hpp>
+ #include <frg/slab.hpp>
+ #include <internal-config.h>
+ 
+@@ -29,6 +30,7 @@ LdsoAllocator &getLdsoAllocator();
+ // map()/unmap() shared by the sharded-slab policies below.
+ struct ShardedSlabBasePolicy {
+ 	void *map(size_t size);
++	void *map(size_t size, size_t alignment);
+ 	void unmap(void *ptr, size_t size);
+ };
+ 
+@@ -45,14 +47,32 @@ using MemoryDomain = frg::sharded_slab::domain<ShardedSlabPolicy>;
+ using MemoryPool = frg::sharded_slab::pool<ShardedSlabPolicy>;
+ 
+ MemoryPool &getMemoryPool();
++extern FutexLock memory_pool_lock;
+ 
++// All threads share one pool. Memory is not allocated lazily on this system, so a pool
++// for each thread would use far too much of it.
+ struct MemoryAllocator {
+-	void *allocate(size_t size) { return getMemoryPool().allocate(size); }
+-	void *allocate(size_t size, size_t alignment) { return getMemoryPool().allocate(size, alignment); }
+-	void free(void *ptr) { getMemoryPool().deallocate(ptr); }
+-	void deallocate(void *ptr, size_t) { getMemoryPool().deallocate(ptr); }
+-	void *reallocate(void *ptr, size_t size) { return getMemoryPool().reallocate(ptr, size); }
+-	size_t get_size(void *ptr) { return getMemoryPool().get_size(ptr); }
++	void *allocate(size_t size) {
++		frg::unique_lock guard{memory_pool_lock};
++		return getMemoryPool().allocate(size);
++	}
++	void *allocate(size_t size, size_t alignment) {
++		frg::unique_lock guard{memory_pool_lock};
++		return getMemoryPool().allocate(size, alignment);
++	}
++	void free(void *ptr) {
++		frg::unique_lock guard{memory_pool_lock};
++		getMemoryPool().deallocate(ptr);
++	}
++	void deallocate(void *ptr, size_t) { free(ptr); }
++	void *reallocate(void *ptr, size_t size) {
++		frg::unique_lock guard{memory_pool_lock};
++		return getMemoryPool().reallocate(ptr, size);
++	}
++	size_t get_size(void *ptr) {
++		frg::unique_lock guard{memory_pool_lock};
++		return getMemoryPool().get_size(ptr);
++	}
+ };
+ 
+ MemoryAllocator &getAllocator();
+diff --git a/options/internal/include/mlibc/strtofp.hpp b/options/internal/include/mlibc/strtofp.hpp
+index f509dd1..85de700 100644
+--- a/options/internal/include/mlibc/strtofp.hpp
++++ b/options/internal/include/mlibc/strtofp.hpp
+@@ -2,11 +2,13 @@
+ #define MLIBC_STRTOFP_HPP
+ 
+ #include <bits/ensure.h>
++#include <errno.h>
+ #include <bits/nl_items.h>
+ #include <frg/string.hpp>
+ #include <mlibc/charcode.hpp>
+ #include <mlibc/charset.hpp>
+ #include <mlibc/ctype.hpp>
++#include <mlibc/float-text.hpp>
+ #include <mlibc/locale.hpp>
+ #include <mlibc/strings.hpp>
+ #include <wchar.h>
+@@ -81,178 +83,26 @@ template<typename T, typename Char>
+ T strtofp(const Char *str, Char **endptr, mlibc::localeinfo *l) {
+ 	using Type = StrToFpPolicy<Char>;
+ 
+-	while(Type::is_space(*str, l))
+-		str++;
++	const Char *number = str;
++	while(Type::is_space(*number, l))
++		number++;
+ 
+-	bool negative = *str == '-';
+-	if (*str == '+' || *str == '-')
+-		str++;
+-
+-	if (Type::string_compare(str, Type::infUpper) == 0 || Type::string_compare(str, Type::inf) == 0) {
+-		if (endptr)
+-			*endptr = (Char *)str + 3;
+-		if constexpr (std::is_same_v<T, float>)
+-			return negative ? -__builtin_inff() : __builtin_inff();
+-		else if constexpr (std::is_same_v<T, double>)
+-			return negative ? -__builtin_inf() : __builtin_inf();
+-		else
+-			return negative ? -__builtin_infl() : __builtin_infl();
+-	} else if (Type::string_compare(str, Type::infinityUpper) == 0 || Type::string_compare(str, Type::infinity) == 0) {
+-		if (endptr)
+-			*endptr = (Char *)str + 8;
+-		if constexpr (std::is_same_v<T, float>)
+-			return negative ? -__builtin_inff() : __builtin_inff();
+-		else if constexpr (std::is_same_v<T, double>)
+-			return negative ? -__builtin_inf() : __builtin_inf();
+-		else
+-			return negative ? -__builtin_infl() : __builtin_infl();
+-	} else if (Type::string_compare_n(str, Type::nanUpper, 3) == 0 || Type::string_compare_n(str, Type::nan, 3) == 0) {
+-		if (endptr)
+-			*endptr = (Char *)str + 3;
+-		if constexpr (std::is_same_v<T, float>)
+-			return negative ? -__builtin_nanf("") : __builtin_nanf("");
+-		else if constexpr (std::is_same_v<T, double>)
+-			return negative ? -__builtin_nan("") : __builtin_nan("");
+-		else
+-			return negative ? -__builtin_nanl("") : __builtin_nanl("");
+-	}
+-
+-	wchar_t wideDecimalPoint[2] = { L'\0', L'\0' };
+-
+-	auto decimal = [&]() -> frg::basic_string_view<Char> {
+-		if constexpr (std::is_same_v<Char, char>) {
+-			return l->numeric.get(__DECIMAL_POINT).asString();
+-		} else {
+-			wideDecimalPoint[0] = l->numeric.get(_NL_NUMERIC_DECIMAL_POINT_WC).asUint32();
+-			return wideDecimalPoint;
+-		}
+-	}();
+-
+-	bool hex = false;
+-	if (*str == '0' && (*(str + 1) == 'x' || *(str + 1) == 'X')) {
+-		str += 2;
+-		hex = true;
+-	}
+-
+-	T result = static_cast<T>(0);
+-
+-	const Char *tmp = str;
+-
+-	if (!hex) {
+-		while (true) {
+-			if (!Type::is_digit(*tmp, l))
+-				break;
+-			result *= static_cast<T>(10);
+-			result += static_cast<T>(*tmp - '0');
+-			tmp++;
+-		}
+-	} else {
+-		while (true) {
+-			if (!isxdigit_l(*tmp, l))
+-				break;
+-			result *= static_cast<T>(16);
+-			result += static_cast<T>(*tmp <= '9' ? (*tmp - '0') : (tolower_l(*tmp, l) - 'a' + 10));
+-			tmp++;
+-		}
+-	}
+-
+-	if (!Type::string_compare_n(tmp, decimal.data(), frg::generic_strnlen<Char>(decimal.data(), decimal.size()))) {
+-		tmp += frg::generic_strnlen<Char>(decimal.data(), decimal.size());
+-
+-		if (!hex) {
+-			T d = static_cast<T>(10);
+-
+-			while (true) {
+-				if (!Type::is_digit(*tmp, l))
+-					break;
+-				result += static_cast<T>(*tmp - '0') / d;
+-				d *= static_cast<T>(10);
+-				tmp++;
+-			}
+-		} else {
+-			T d = static_cast<T>(16);
+-
+-			while (true) {
+-				if (!isxdigit_l(*tmp, l))
+-					break;
+-				result += static_cast<T>(*tmp <= '9' ? (*tmp - '0') : (tolower_l(*tmp, l) - 'a' + 10)) / d;
+-				d *= static_cast<T>(16);
+-				tmp++;
+-			}
+-		}
+-	}
+-
+-	if (!hex) {
+-		if (*tmp == 'e' || *tmp == 'E') {
+-			// offset so we look ahead instead of incrementing tmp for a possibly-invalid exponent
+-			size_t expOff = 1;
+-
+-			bool exp_negative = tmp[expOff] == '-';
+-			if (tmp[expOff] == '+' || tmp[expOff] == '-')
+-				expOff++;
+-
+-			if (Type::is_digit(tmp[expOff], l)) {
+-				tmp += expOff;
+-
+-				int exp = 0;
+-				while (true) {
+-					if (!Type::is_digit(*tmp, l))
+-						break;
+-					exp *= 10;
+-					exp += *tmp - '0';
+-					tmp++;
+-				}
+-
+-				if (!exp_negative) {
+-					for (int i = 0; i < exp; ++i) {
+-						result *= static_cast<T>(10);
+-					}
+-				} else {
+-					for (int i = 0; i < exp; ++i) {
+-						result /= static_cast<T>(10);
+-					}
+-				}
+-			}
+-		}
++	const Char *decimal;
++	Char wideDecimalPoint[2] = {};
++	if constexpr (std::is_same_v<Char, char>) {
++		decimal = l->numeric.get(__DECIMAL_POINT).asString().data();
+ 	} else {
+-		if (*tmp == 'p' || *tmp == 'P') {
+-			// offset so we look ahead instead of incrementing tmp for a possibly-invalid exponent
+-			size_t expOff = 1;
+-
+-			bool exp_negative = tmp[expOff] == '-';
+-			if (tmp[expOff] == '+' || tmp[expOff] == '-')
+-				expOff++;
+-
+-			if (Type::is_digit(tmp[expOff], l)) {
+-				tmp += expOff;
+-
+-				int exp = 0;
+-				while (true) {
+-					if (!Type::is_digit(*tmp, l))
+-						break;
+-					exp *= 10;
+-					exp += *tmp - '0';
+-					tmp++;
+-				}
+-
+-				if (!exp_negative) {
+-					for (int i = 0; i < exp; ++i) {
+-						result *= static_cast<T>(2);
+-					}
+-				} else {
+-					for (int i = 0; i < exp; ++i) {
+-						result /= static_cast<T>(2);
+-					}
+-				}
+-			}
+-		}
++		wideDecimalPoint[0] = l->numeric.get(_NL_NUMERIC_DECIMAL_POINT_WC).asUint32();
++		decimal = wideDecimalPoint;
+ 	}
+ 
++	const Char *end;
++	bool out_of_range;
++	T result = os::float_text::read<T>(number, decimal, &end, &out_of_range);
++	if (out_of_range)
++		errno = ERANGE;
+ 	if (endptr)
+-		*endptr = const_cast<Char *>(tmp);
+-	if (negative)
+-		result = -result;
+-
++		*endptr = const_cast<Char *>(end ? end : str);
+ 	return result;
+ }
+ 
+diff --git a/options/internal/include/mlibc/thread-types.hpp b/options/internal/include/mlibc/thread-types.hpp
+index 7e79b98..251ab48 100644
+--- a/options/internal/include/mlibc/thread-types.hpp
++++ b/options/internal/include/mlibc/thread-types.hpp
+@@ -14,7 +14,8 @@
+ #include <time.h>
+ #include <mlibc/page_size.hpp>
+ 
+-static constexpr size_t default_stacksize = 0x200000;
++// All of a stack is allocated at once on this system.
++static constexpr size_t default_stacksize = 0x40000;
+ inline static size_t default_guardsize() {
+ 	return mlibc::page_size;
+ }
+diff --git a/options/internal/riscv64/fenv.S b/options/internal/riscv64/fenv.S
+index c62ea36..27deb89 100644
+--- a/options/internal/riscv64/fenv.S
++++ b/options/internal/riscv64/fenv.S
+@@ -3,41 +3,53 @@
+ 
+ .global feclearexcept
+ .type feclearexcept, %function
++.balign 4
+ feclearexcept:
++	lpad 0
+ 	csrc fflags, a0
+ 	li a0, 0
+ 	ret
+ 
+ .global feraiseexcept
+ .type feraiseexcept, %function
++.balign 4
+ feraiseexcept:
++	lpad 0
+ 	csrs fflags, a0
+ 	li a0, 0
+ 	ret
+ 
+ .global fetestexcept
+ .type fetestexcept, %function
++.balign 4
+ fetestexcept:
++	lpad 0
+ 	frflags t0
+ 	and a0, t0, a0
+ 	ret
+ 
+ .global fegetround
+ .type fegetround, %function
++.balign 4
+ fegetround:
++	lpad 0
+ 	frrm a0
+ 	ret
+ 
+ .global __fesetround
+ .type __fesetround, %function
++.balign 4
+ __fesetround:
++	lpad 0
+ 	fsrm t0, a0
+ 	li a0, 0
+ 	ret
+ 
+ .global fegetenv
+ .type fegetenv, %function
++.balign 4
+ fegetenv:
++	lpad 0
+ 	frcsr t0
+ 	sw t0, 0(a0)
+ 	li a0, 0
+@@ -45,7 +57,9 @@ fegetenv:
+ 
+ .global fesetenv
+ .type fesetenv, %function
++.balign 4
+ fesetenv:
++	lpad 0
+ 	li t2, -1
+ 	li t1, 0
+ 	beq a0, t2, 1f
+diff --git a/options/internal/riscv64/setjmp.S b/options/internal/riscv64/setjmp.S
+index d531659..798fc58 100644
+--- a/options/internal/riscv64/setjmp.S
++++ b/options/internal/riscv64/setjmp.S
+@@ -42,15 +42,19 @@ __setjmp:
+ .type setjmp, "function"
+ .global _setjmp
+ .type _setjmp, "function"
++.balign 4
+ setjmp:
+ _setjmp:
++	lpad 0
+ 	li a1, 0
+ 	li a2, 0
+ 	tail __setjmp
+ 
+ .global sigsetjmp
+ .type sigsetjmp, "function"
++.balign 4
+ sigsetjmp:
++	lpad 0
+ 	li a2, 1
+ 	tail __setjmp
+ 
+@@ -58,8 +62,10 @@ sigsetjmp:
+ .type longjmp, "function"
+ .global _longjmp
+ .type _longjmp, "function"
++.balign 4
+ longjmp:
+ _longjmp:
++	lpad 0
+ 	ld ra,0(a0)
+ 	ld s0,8(a0)
+ 	ld s1,16(a0)

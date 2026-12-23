@@ -44,6 +44,8 @@ foreach(cpu_count IN ITEMS 1 2)
             "systemtest: memory test passed"
             "systemtest: IPC test passed"
             "systemtest: affinity test passed"
+            "systemtest: floating-point test passed"
+            "systemtest: futex test passed"
             "systemtest: malloc test passed"
             "systemtest: limits test passed"
             "systemtest: device range test passed"

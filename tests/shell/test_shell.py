@@ -8,8 +8,26 @@ import sys
 import tempfile
 import threading
 
-TIMEOUT = 25
+TIMEOUT = 45
 CTRL_C = b"\x03"
+CTRL_D = b"\x04"
+# These need mlibc.
+MLIBC_PROGRAMS = ("mlibctest", "lua")
+
+WORDS_LUA = """
+local words = {}
+function words.count(line) return select(2, line:gsub("%S+", "")) end
+return words
+"""
+COUNT_LUA = """
+local words = require "words"
+local lines, count, sum = 0, 0, 0
+for line in io.lines(arg[1]) do
+  lines, count = lines + 1, count + words.count(line)
+  sum = sum + line:match("%S+$")
+end
+io.write(string.format("%d lines, %d words, %.3f\\n", lines, count, sum))
+"""
 
 
 class Failure(Exception):
@@ -64,16 +82,24 @@ def expect(actual, expected):
         raise Failure(f"{actual[-1500:]!r} is not {expected[-1500:]!r}")
 
 
+def has_mlibc(build_dir):
+    return os.path.exists(f"{build_dir}/userspace/{MLIBC_PROGRAMS[0]}.elf")
+
+
 def make_disk(directory, build_dir):
     tree = os.path.join(directory, "tree")
     os.makedirs(os.path.join(tree, "bin"))
     os.makedirs(os.path.join(tree, "docs", "with space"))
-    for name in ("hello", "testconsole"):
+    programs = ("hello", "testconsole")
+    if has_mlibc(build_dir):
+        programs += MLIBC_PROGRAMS
+    for name in programs:
         shutil.copy(f"{build_dir}/userspace/{name}.elf",
                     os.path.join(tree, "bin", name))
     text = "".join(f"{i} {random.Random(i).random()}\n" for i in range(4000))
     files = {"docs/long": text, "docs/note": "a note\n", "docs/no-end": "end",
              "docs/with space/x": "found\n", "docs/\x1b[2Jname": "",
+             "docs/count.lua": COUNT_LUA, "docs/words.lua": WORDS_LUA,
              "bin/broken": "not a program", "bin/empty": ""}
     for name, content in files.items():
         with open(os.path.join(tree, name), "w", encoding="utf-8") as file:
@@ -97,7 +123,8 @@ def test_files(m, text):
     expect(listed, sorted([b"", b"lost+found/", b"bin/", b"docs/", b"huge"]))
     listed = sorted(m.run(b"ls docs").split(b"\n"))
     expect(listed, sorted([b"", b"long", b"note", b"no-end", b"with space/",
-                           b"?[2Jname", b"link (link)"]))
+                           b"?[2Jname", b"link (link)", b"count.lua",
+                           b"words.lua"]))
     expect(m.run(b"ls /docs/note"), b"/docs/note\n")
     expect(m.run(b"cat docs/long"), text)
     expect(m.run(b"cat docs/note docs/missing docs/note"),
@@ -203,6 +230,65 @@ def test_stopping(m):
         expect(m.run(b"hello again"), b"Hello, again!\n")
 
 
+def test_mlibc(m):
+    expect(m.run(b"mlibctest"),
+           b"mlibc works: pi is 3.14159, and this is buffered\natexit\n")
+    expect(m.run(b"mlibctest args 'a b' \"\""),
+           b"0: mlibctest\n1: args\n2: a b\n3: \n4: end\n"
+           b"mlibctest: exited with status 3\n")
+    m.send(b"mlibctest input\r")
+    m.until(b"input\r\n")
+    m.send(b"onx\x7fe\r")
+    m.until(b"onx\b \be\r\ngot 4: one\r\n")
+    m.send(b"wrong\x15two\r")
+    m.until(b"two\r\ngot 4: two\r\n")
+    m.send(CTRL_D)
+    expect(m.until(b"/ $ "), b"end\r\n")
+    # The shell and the filesystem go on without any memory to spare.
+    for _ in range(2):
+        m.send(b"mlibctest hoard\r")
+        m.until(b"hoarded\r\n")
+        m.send(CTRL_C)
+        m.until(b"^C\r\n/ $ ")
+        expect(m.run(b"cat docs/note"), b"a note\n")
+        expect(m.run(b"hello"), b"Hello!\n")
+    expect(m.run(b"mlibctest abort"), b"mlibctest: exited with status 134\n")
+
+
+def test_lua(m, text):
+    expect(m.run(b"lua -e 'print(2^63, 7 // 2, 0.1, #arg, ...)' "
+                 b"-e 'print(string.rep(\"ab\", 3))'"),
+           b"9.2233720368547758e+18\t3\t0.1\t4\nababab\n")
+    lines = text.decode().splitlines()
+    total = sum(float(line.split()[1]) for line in lines)
+    m.run(b"cd docs", b"/docs")
+    expect(m.run(b"lua count.lua long", b"/docs"),
+           b"%d lines, %d words, %.3f\n" % (len(lines), 2 * len(lines), total))
+    m.run(b"cd ..")
+    shown = m.run(b"lua -e 'local function f() return 1 + f() end f()'")
+    if b"stack overflow" not in shown:
+        raise Failure(f"endless recursion is not shown: {shown!r}")
+    expect(m.run(b"lua -e 'print(io.open(\"new\", \"w\"))'"),
+           b"nil\tnew: Read-only file system (EROFS)\t30\n")
+    expect(m.run(b"lua -e 'os.exit(5)'"), b"lua: exited with status 5\n")
+
+    m.send(b"lua\r")
+    m.until(b"\r\n> ")
+    m.send(b"x = 6 * 8\x7f7\r")
+    m.until(b"\r\n> ")
+    m.send(b"x\r")
+    expect(m.until(b"> "), b"x\r\n42\r\n")
+    m.send(b"for i = 1, 2 do\r")
+    m.until(b"\r\n>> ")
+    m.send(b"print(i) end\r")
+    expect(m.until(b"> "), b"print(i) end\r\n1\r\n2\r\n")
+    m.send(b"error('oops')\r")
+    m.until(b"oops")
+    m.until(b"> ")
+    m.send(CTRL_D)
+    m.until(b"/ $ ")
+
+
 def test_with_disk(qemu, build_dir, cpu_count, disk, text):
     m = Machine(qemu, build_dir, cpu_count, disk)
     try:
@@ -210,6 +296,9 @@ def test_with_disk(qemu, build_dir, cpu_count, disk, text):
         test_files(m, text)
         test_typing(m)
         test_programs(m)
+        if has_mlibc(build_dir):
+            test_mlibc(m)
+            test_lua(m, text)
         test_stopping(m)
     finally:
         m.close()
@@ -229,6 +318,8 @@ def test_without_disk(qemu, build_dir):
 
 def main():
     qemu, build_dir = sys.argv[1:]
+    if not has_mlibc(build_dir):
+        print("mlibc was not built, so it is not tested")
     failures = []
     with tempfile.TemporaryDirectory(dir=build_dir) as directory:
         disk, text = make_disk(directory, build_dir)

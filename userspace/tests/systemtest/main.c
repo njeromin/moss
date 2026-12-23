@@ -15,7 +15,9 @@
 #include "blk_test.h"
 #include "device_range_test.h"
 #include "dma_test.h"
+#include "fp_test.h"
 #include "fs_test.h"
+#include "futex_test.h"
 #include "ipc_test.h"
 #include "irq_test.h"
 #include "limits_test.h"
@@ -164,6 +166,7 @@ int main(void) {
   struct cpio_file testchild;
   if (!passed("self", self_test()) || !passed("memory", memory_test()) ||
       !passed("IPC", ipc_test()) || !passed("affinity", affinity_test()) ||
+      !passed("floating-point", fp_test()) || !passed("futex", futex_test()) ||
       !passed("malloc", malloc_test()) || !passed("DMA", dma_test())) {
     return 1;
   }

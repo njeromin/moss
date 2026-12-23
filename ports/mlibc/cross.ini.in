@@ -1,0 +1,14 @@
+[binaries]
+c = [@MLIBC_C_COMMAND@]
+cpp = [@MLIBC_CXX_COMMAND@]
+c_ld = 'lld'
+cpp_ld = 'lld'
+ar = '@LLVM_AR@'
+ranlib = '@LLVM_RANLIB@'
+strip = '@LLVM_STRIP@'
+
+[host_machine]
+system = 'os'
+cpu_family = '@OS_ARCH@'
+cpu = '@OS_ARCH@'
+endian = 'little'

@@ -27,6 +27,7 @@ enum task_state {
 struct task {
   size_t references;  // Capabilities, and itself between starting and exiting.
   struct trap_frame* trap_frame;
+  struct fp_state fp_state;  // Out of date while running.
 
   size_t tid;
   // Holds a reference while running, and another while own_slots is zero.

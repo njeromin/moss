@@ -43,6 +43,10 @@
 // Total trap frame allocation size on stack (16-byte aligned for RISC-V ABI)
 #define TF_SIZE 288
 
+// Floating-point register offsets, for f0 to f31 and then fcsr
+#define FP_REGISTER(n) ((n) * 8)
+#define FP_FCSR 256
+
 // Mapped kernel stacks have these upper bits, as a signed number, and are in the
 // upper half of slots twice as large.
 #define KERNEL_STACKS_SHIFT 36
@@ -102,6 +106,16 @@ struct __attribute__((aligned(16))) trap_frame {
   // Preserved Kernel CPU logical ID (tp)
   trap_register_t kernel_tp;
 };
+
+// Floating-point registers of a task while another one uses the CPU. The kernel does
+// not use them, so traps leave them alone.
+struct fp_state {
+  uint64_t f[32];
+  uint64_t fcsr;
+};
+
+_Static_assert(offsetof(struct fp_state, fcsr) == FP_FCSR,
+               "FP_FCSR offset mismatch");
 
 _Static_assert(offsetof(struct trap_frame, kernel_tp) == TF_KERNEL_TP,
                "TF_KERNEL_TP offset mismatch");

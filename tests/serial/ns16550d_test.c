@@ -5,6 +5,7 @@
  -fsanitize=undefined -fsanitize-undefined-trap-on-error \
  -Itests/serial/include -Icommon/include -Iuserspace/libserial/include \
  -Iuserspace/services/ns16550d -idirafter userspace/libc/include \
+ -idirafter userspace/libsyscall/include \
  tests/serial/ns16550d_test.c -o /tmp/ns16550d_test && /tmp/ns16550d_test
  */
 #include <assert.h>

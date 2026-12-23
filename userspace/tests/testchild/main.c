@@ -50,6 +50,13 @@ static void sleep_thread(uintptr_t arg) {
   spin();
 }
 
+static void futex_thread(uintptr_t arg) {
+  (void)arg;
+  static uint32_t never_changed;
+  sys_futex_wait(&never_changed, 0, TIMEOUT_FOREVER);
+  spin();
+}
+
 // Two of these keep waking each other, so that they often change state.
 static void ping_thread(uintptr_t first) {
   for (;;) {
@@ -151,6 +158,7 @@ static void start_threads(void) {
   start(spin_thread, 0);
   start(yield_thread, 0);
   start(sleep_thread, 0);
+  start(futex_thread, 0);
   start(ping_thread, 0);
   start(ping_thread, 1);
   if (sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, &call_end,
@@ -225,6 +233,10 @@ static void fuzz(void) {
       SYSCALL_TASK_CREATE,
       SYSCALL_TASK_SET_AFFINITY,
       SYSCALL_CPU_INFO,
+      SYSCALL_CLOCK_GET,
+      SYSCALL_CLOCK_FREQUENCY,
+      SYSCALL_FUTEX_WAIT,
+      SYSCALL_FUTEX_WAKE,
       SYSCALL_CNODE_CREATE,
       SYSCALL_CAP_COPY,
       SYSCALL_CAP_MOVE,
@@ -275,6 +287,14 @@ static void fuzz(void) {
                call == SYSCALL_OBJECT_WAIT_ONE) {
       // Do not wait for long.
       args[1] = next_random() % 100;
+      args[2] = next_random() % 100;
+    } else if (call == SYSCALL_FUTEX_WAIT || call == SYSCALL_FUTEX_WAKE) {
+      args[0] = (long)random_pointer();
+      if (next_random() % 2 == 0) {
+        // Often the value which is there, to reach the wait.
+        args[0] = (long)page;
+        args[1] = *(uint32_t*)page;
+      }
       args[2] = next_random() % 100;
     } else if (call == SYSCALL_FRAME_ALLOC) {
       args[0] = next_random() % 16;
