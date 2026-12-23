@@ -6,22 +6,35 @@
 #include <common/syscall.h>
 #include <core/console.h>
 #include <core/panic.h>
+#include <memory/budget.h>
 #include <memory/pmm.h>
 #include <sync/spinlock.h>
 #include <irq/driver.h>
 
 #define _CONSOLE_LOG_SUBJECT "irq"
 
-struct irq {
+struct irq_line {
   struct spinlock lock;
   uint32_t line;
-  size_t references;  // Zero if nobody owns the line.
+  bool shared;  // Valid while owners is not NULL.
   // Claimed but not completed. The controller will not deliver the line again
-  // until its owner acknowledges it. Completing it earlier would make a device
-  // which is still asserting its line interrupt a second time.
+  // until every notified owner acknowledges it. Completing it earlier would make
+  // a device which is still asserting its line interrupt a second time.
   bool in_service;
+  bool masked;
+  size_t pending_acks;
+  struct irq* owners;
+};
+
+struct irq {
+  struct irq_line* line;
+  struct memory_budget* budget;
+  size_t references;
   struct notification* notification;
   uint64_t bits;
+  bool enabled;      // Bound and acknowledged at least once since binding.
+  bool pending_ack;  // Still holding up completion of the current interrupt.
+  struct irq* next;
 };
 
 // Drivers built into this kernel, ending with NULL. The first to find a usable
@@ -35,7 +48,8 @@ static const struct irq_fdt_driver* const drivers[] = {
 };
 
 static struct irq_controller controller;
-static struct irq* irqs;  // Indexed by line. Entry zero is unused.
+static struct irq_line* irqs;  // Indexed by line. Entry zero is unused.
+static struct budget_cache irq_cache;
 
 struct probe_context {
   const struct irq_fdt_driver* driver;
@@ -66,21 +80,62 @@ void irq_init(const struct device_discovery_info* discovery,
 }
 
 bool irq_controller_register(const struct irq_controller* new_controller) {
-  size_t size = ((size_t)new_controller->line_count + 1) * sizeof(struct irq);
+  size_t size =
+      ((size_t)new_controller->line_count + 1) * sizeof(struct irq_line);
   uintptr_t phys;
-  if (irqs != NULL || pmm_alloc(align_up(size, PMM_FRAME_SIZE) / PMM_FRAME_SIZE,
-                                &phys) != PMM_OK) {
+  if (irqs != NULL || budget_cache_init(&irq_cache, sizeof(struct irq)) != 0 ||
+      pmm_alloc(align_up(size, PMM_FRAME_SIZE) / PMM_FRAME_SIZE, &phys) !=
+          PMM_OK) {
     return false;
   }
-  struct irq* table = (struct irq*)arch_phys_to_virt(phys);
+  struct irq_line* table = (struct irq_line*)arch_phys_to_virt(phys);
   memory_set(table, 0, size);
   for (uint32_t line = 0; line <= new_controller->line_count; ++line) {
     spinlock_init(&table[line].lock);
     table[line].line = line;
+    table[line].masked = true;
   }
   controller = *new_controller;
   irqs = table;
   return true;
+}
+
+static bool has_enabled_owner(const struct irq_line* line) {
+  for (const struct irq* owner = line->owners; owner != NULL;
+       owner = owner->next) {
+    if (owner->enabled) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Reconcile hardware mask/completion state after an owner acknowledges,
+// unbinds or is released. The caller holds line->lock.
+static void update_line(struct irq_line* line) {
+  if (!has_enabled_owner(line)) {
+    if (!line->masked) {
+      controller.ops->mask(line->line);
+      line->masked = true;
+    }
+    // Otherwise the next owner's interrupts would never be delivered.
+    if (line->in_service) {
+      controller.ops->complete(line->line);
+      line->in_service = false;
+    }
+    return;
+  }
+  if (line->pending_acks != 0) {
+    return;
+  }
+  if (line->in_service) {
+    controller.ops->complete(line->line);
+    line->in_service = false;
+  }
+  if (line->masked) {
+    controller.ops->unmask(line->line);
+    line->masked = false;
+  }
 }
 
 void irq_handle_external(void) {
@@ -92,19 +147,28 @@ void irq_handle_external(void) {
     if (line > controller.line_count) {
       kpanic("Interrupt controller reported unknown line %zu.\n", (size_t)line);
     }
-    struct irq* irq = &irqs[line];
-    bool enabled = spin_lock_irqsave(&irq->lock);
-    // The owner may have gone since the line was claimed.
-    bool owned = irq->notification != NULL;
-    if (owned) {
-      irq->in_service = true;
-      notification_signal(irq->notification, irq->bits);
+    struct irq_line* state = &irqs[line];
+    bool enabled = spin_lock_irqsave(&state->lock);
+    // Owners may have gone or unbound since the line was claimed.
+    size_t delivered = 0;
+    for (struct irq* owner = state->owners; owner != NULL;
+         owner = owner->next) {
+      if (owner->enabled && owner->notification != NULL) {
+        owner->pending_ack = true;
+        ++state->pending_acks;
+        notification_signal(owner->notification, owner->bits);
+        ++delivered;
+      }
+    }
+    if (delivered != 0) {
+      state->in_service = true;
     } else {
       controller.ops->mask(line);
+      state->masked = true;
       controller.ops->complete(line);
     }
-    spin_unlock_irqrestore(&irq->lock, enabled);
-    if (!owned) {
+    spin_unlock_irqrestore(&state->lock, enabled);
+    if (delivered == 0) {
       console_log(_CONSOLE_LOG_SUBJECT, "Ignored line %zu: nothing owns it.\n",
                   (size_t)line);
     }
@@ -141,18 +205,32 @@ bool irq_range_slice(struct irq_range range, uint32_t first, uint32_t count,
   return true;
 }
 
-int irq_create(struct irq_range range, uint32_t line, struct irq** out) {
-  if (!irq_range_slice(range, line, 1, &range)) {
+int irq_create(struct memory_budget* budget, struct irq_range range,
+               uint32_t line, uint32_t flags, struct irq** out) {
+  if ((flags & ~IRQ_SHARED) != 0 || !irq_range_slice(range, line, 1, &range)) {
     return SYS_ERR_INVALID_ARG;
   }
-  struct irq* irq = &irqs[line];
-  bool enabled = spin_lock_irqsave(&irq->lock);
-  bool busy = irq->references != 0;
-  if (!busy) {
-    irq->references = 1;
+  struct irq* irq = budget_zalloc(budget, &irq_cache);
+  if (irq == NULL) {
+    return SYS_ERR_NO_MEM;
   }
-  spin_unlock_irqrestore(&irq->lock, enabled);
+  struct irq_line* state = &irqs[line];
+  bool shared = (flags & IRQ_SHARED) != 0;
+  bool enabled = spin_lock_irqsave(&state->lock);
+  bool busy = state->owners != NULL && (!shared || !state->shared);
+  if (!busy) {
+    if (state->owners == NULL) {
+      state->shared = shared;
+    }
+    irq->line = state;
+    irq->budget = budget;
+    irq->references = 1;
+    irq->next = state->owners;
+    state->owners = irq;
+  }
+  spin_unlock_irqrestore(&state->lock, enabled);
   if (busy) {
+    budget_free(budget, &irq_cache, irq);
     return SYS_ERR_BUSY;
   }
   *out = irq;
@@ -160,69 +238,87 @@ int irq_create(struct irq_range range, uint32_t line, struct irq** out) {
 }
 
 void irq_retain(struct irq* irq) {
-  bool enabled = spin_lock_irqsave(&irq->lock);
+  struct irq_line* state = irq->line;
+  bool enabled = spin_lock_irqsave(&state->lock);
   ++irq->references;
-  spin_unlock_irqrestore(&irq->lock, enabled);
+  spin_unlock_irqrestore(&state->lock, enabled);
 }
 
-// Mask the line and remove its binding, returning the notification for the
-// caller to release once the lock is dropped.
+// Remove an owner's binding and pending acknowledgement, returning its
+// notification for the caller to release once the lock is dropped.
 static struct notification* disconnect(struct irq* irq) {
   struct notification* notification = irq->notification;
-  controller.ops->mask(irq->line);
-  // Otherwise the next owner's interrupts would never be delivered.
-  if (irq->in_service) {
-    controller.ops->complete(irq->line);
-    irq->in_service = false;
-  }
   irq->notification = NULL;
   irq->bits = 0;
+  irq->enabled = false;
+  if (irq->pending_ack) {
+    irq->pending_ack = false;
+    --irq->line->pending_acks;
+  }
   return notification;
 }
 
 void irq_release(struct irq* irq) {
+  struct irq_line* state = irq->line;
   struct notification* notification = NULL;
-  bool enabled = spin_lock_irqsave(&irq->lock);
+  bool last = false;
+  bool enabled = spin_lock_irqsave(&state->lock);
   if (--irq->references == 0) {
+    last = true;
     notification = disconnect(irq);
+    for (struct irq** link = &state->owners; *link != NULL;
+         link = &(*link)->next) {
+      if (*link == irq) {
+        *link = irq->next;
+        break;
+      }
+    }
+    update_line(state);
   }
-  spin_unlock_irqrestore(&irq->lock, enabled);
+  spin_unlock_irqrestore(&state->lock, enabled);
   if (notification != NULL) {
     notification_release(notification);
+  }
+  if (last) {
+    budget_free(irq->budget, &irq_cache, irq);
   }
 }
 
 void irq_bind(struct irq* irq, struct notification* notification,
               uint64_t bits) {
+  struct irq_line* state = irq->line;
   struct notification* previous;
   if (notification != NULL) {
     notification_retain(notification);
   }
-  bool enabled = spin_lock_irqsave(&irq->lock);
+  bool enabled = spin_lock_irqsave(&state->lock);
   if (notification == NULL) {
     previous = disconnect(irq);
+    update_line(state);
   } else {
     previous = irq->notification;
     irq->notification = notification;
     irq->bits = bits;
   }
-  spin_unlock_irqrestore(&irq->lock, enabled);
+  spin_unlock_irqrestore(&state->lock, enabled);
   if (previous != NULL) {
     notification_release(previous);
   }
 }
 
 int irq_ack(struct irq* irq) {
+  struct irq_line* state = irq->line;
   int result = SYS_ERR_INVALID_ARG;
-  bool enabled = spin_lock_irqsave(&irq->lock);
+  bool enabled = spin_lock_irqsave(&state->lock);
   if (irq->notification != NULL) {
-    if (irq->in_service) {
-      irq->in_service = false;
-      controller.ops->complete(irq->line);
+    irq->enabled = true;
+    if (irq->pending_ack) {
+      irq->pending_ack = false;
+      --state->pending_acks;
     }
-    controller.ops->unmask(irq->line);
+    update_line(state);
     result = SYS_OK;
   }
-  spin_unlock_irqrestore(&irq->lock, enabled);
+  spin_unlock_irqrestore(&state->lock, enabled);
   return result;
 }

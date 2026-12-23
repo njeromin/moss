@@ -54,12 +54,13 @@ static void lower(void) {
 }
 
 static bool create(void) {
-  return sys_irq_create(CAP_SLOT_IRQ_LINES, line, CAP_SLOT_ANY, &irq) == SYS_OK;
+  return sys_irq_create(CAP_SLOT_IRQ_LINES, line, 0, CAP_SLOT_ANY, &irq) ==
+         SYS_OK;
 }
 
 static bool taken(void) {
   uint32_t slot;
-  int err = sys_irq_create(CAP_SLOT_IRQ_LINES, line, CAP_SLOT_ANY, &slot);
+  int err = sys_irq_create(CAP_SLOT_IRQ_LINES, line, 0, CAP_SLOT_ANY, &slot);
   if (err == SYS_OK) {
     sys_cap_delete(slot);
   }
@@ -82,34 +83,51 @@ static int test_ranges(uint32_t first, uint32_t count) {
     return 2;
   }
   // A slice gives no access to the lines around it.
-  if (sys_irq_create(lines, first - 1, CAP_SLOT_ANY, &slot) !=
+  if (sys_irq_create(lines, first - 1, 0, CAP_SLOT_ANY, &slot) !=
           SYS_ERR_INVALID_ARG ||
-      sys_irq_create(lines, first + count, CAP_SLOT_ANY, &slot) !=
+      sys_irq_create(lines, first + count, 0, CAP_SLOT_ANY, &slot) !=
           SYS_ERR_INVALID_ARG ||
       sys_irq_range_slice(lines, first, count + 1, CAP_SLOT_ANY, &slot) !=
           SYS_ERR_INVALID_ARG ||
       sys_irq_range_slice(lines, first - 1, 2, CAP_SLOT_ANY, &slot) !=
           SYS_ERR_INVALID_ARG ||
-      sys_irq_create(lines, first + count - 1, CAP_SLOT_ANY, &slot) != SYS_OK ||
+      sys_irq_create(lines, first + count - 1, 0, CAP_SLOT_ANY, &slot) !=
+          SYS_OK ||
       sys_cap_delete(slot) != SYS_OK || sys_cap_delete(lines) != SYS_OK) {
     return 3;
   }
   return 0;
 }
 
-// A line has one owner, until every capability to it is gone.
+// A line has one owner, until every capability to it is gone, unless every
+// owner uses IRQ_SHARED.
 static int test_ownership(void) {
   uint32_t copy;
+  uint32_t other;
   uint32_t vspace;
   uint32_t cnode;
-  if (!create() || !taken() ||
+  if (sys_irq_create(CAP_SLOT_IRQ_LINES, line, ~0u, CAP_SLOT_ANY, &other) !=
+          SYS_ERR_INVALID_ARG ||
+      !create() || !taken() ||
+      sys_irq_create(CAP_SLOT_IRQ_LINES, line, IRQ_SHARED, CAP_SLOT_ANY,
+                     &other) != SYS_ERR_BUSY ||
       sys_cap_copy(irq, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, &copy) != SYS_OK ||
       sys_cap_delete(irq) != SYS_OK || !taken() ||
       sys_cap_delete(copy) != SYS_OK || taken()) {
     return 4;
   }
+  // Shared owners coexist, but exclusive creation is rejected until all go.
+  if (sys_irq_create(CAP_SLOT_IRQ_LINES, line, IRQ_SHARED, CAP_SLOT_ANY,
+                     &irq) != SYS_OK ||
+      !taken() ||
+      sys_irq_create(CAP_SLOT_IRQ_LINES, line, IRQ_SHARED, CAP_SLOT_ANY,
+                     &other) != SYS_OK ||
+      sys_cap_delete(irq) != SYS_OK || !taken() ||
+      sys_cap_delete(other) != SYS_OK || taken()) {
+    return 4;
+  }
   // An interrupt which cannot be stored is released.
-  if (sys_irq_create(CAP_SLOT_IRQ_LINES, line, CAP_SLOT_CNODE, NULL) !=
+  if (sys_irq_create(CAP_SLOT_IRQ_LINES, line, 0, CAP_SLOT_CNODE, NULL) !=
           SYS_ERR_ALREADY_MAPPED ||
       taken()) {
     return 5;
@@ -222,6 +240,60 @@ static int test_release(void) {
   return 0;
 }
 
+// Every enabled sharer is notified, and the line stays held until all ack,
+// unbind or disappear.
+static int test_shared(void) {
+  uint32_t other;
+  if (sys_irq_create(CAP_SLOT_IRQ_LINES, line, IRQ_SHARED, CAP_SLOT_ANY,
+                     &irq) != SYS_OK ||
+      sys_irq_create(CAP_SLOT_IRQ_LINES, line, IRQ_SHARED, CAP_SLOT_ANY,
+                     &other) != SYS_OK ||
+      sys_irq_bind(irq, wake, BIT) != SYS_OK ||
+      sys_irq_bind(other, wake, OTHER_BIT) != SYS_OK ||
+      sys_irq_ack(irq) != SYS_OK || sys_irq_ack(other) != SYS_OK) {
+    return 20;
+  }
+  raise();
+  if (!fires(BIT | OTHER_BIT)) {
+    return 21;
+  }
+  lower();
+  raise();
+  // Acking only one owner (even twice) does not complete the line.
+  if (sys_irq_ack(irq) != SYS_OK || !silent() || sys_irq_ack(irq) != SYS_OK ||
+      !silent() || sys_irq_ack(other) != SYS_OK || !fires(BIT | OTHER_BIT)) {
+    return 22;
+  }
+  // Unbinding the second owner while it holds a pending ack unblocks the line.
+  lower();
+  raise();
+  if (sys_irq_ack(irq) != SYS_OK || !silent() ||
+      sys_irq_bind(other, CAP_SLOT_NULL, 0) != SYS_OK || !fires(BIT)) {
+    return 23;
+  }
+  // Re-binding and then deleting the second owner also unblocks the line.
+  lower();
+  if (sys_irq_bind(other, wake, OTHER_BIT) != SYS_OK ||
+      sys_irq_ack(other) != SYS_OK || sys_irq_ack(irq) != SYS_OK) {
+    return 24;
+  }
+  raise();
+  if (!fires(BIT | OTHER_BIT)) {
+    return 24;
+  }
+  lower();
+  raise();
+  if (sys_irq_ack(irq) != SYS_OK || !silent() ||
+      sys_cap_delete(other) != SYS_OK || !fires(BIT)) {
+    return 25;
+  }
+  lower();
+  if (sys_cap_delete(irq) != SYS_OK || taken()) {
+    return 26;
+  }
+  return 0;
+}
+
 int irq_test(const void* dtb) {
   uint32_t slot;
   struct fdt_node bridge;
@@ -258,7 +330,8 @@ int irq_test(const void* dtb) {
                                PCI_INTERRUPT_PIN(device.config), &line) != 0) {
       return 9;
     }
-    int (*const tests[])(void) = {test_delivery, test_sleeping, test_release};
+    int (*const tests[])(void) = {test_delivery, test_sleeping, test_release,
+                                  test_shared};
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); ++i) {
       failed_step = tests[i]();
       if (failed_step != 0) {

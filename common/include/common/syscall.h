@@ -182,9 +182,10 @@ struct channel_call {
 // Interrupt Syscalls. Lines are numbered as in the device tree.
 // Create a capability for part of a range of lines.
 #define SYSCALL_IRQ_RANGE_SLICE 0x70
-// Take a line. Fails with SYS_ERR_BUSY if it is already taken, which lasts until
-// every capability to it is gone.
+// Take a line. Fails with SYS_ERR_BUSY if it is already taken, unless every
+// owner uses IRQ_SHARED. Lasts until every capability to it is gone.
 #define SYSCALL_IRQ_CREATE 0x71
+#define IRQ_SHARED (1u << 0)
 // Set bits in a notification when the interrupt fires, replacing any previous
 // binding. CAP_SLOT_NULL as the notification only removes it.
 #define SYSCALL_IRQ_BIND 0x72

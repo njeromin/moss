@@ -59,7 +59,7 @@ static int grant_driver(const struct program* program,
   int err = create_range(device->regs - setup.offset, size, &slot);
   err = give(program, err, slot, SERIAL_DRIVER_SLOT_REGISTERS);
   if (err == SYS_OK) {
-    err = sys_irq_create(CAP_SLOT_IRQ_LINES, line, CAP_SLOT_ANY, &slot);
+    err = sys_irq_create(CAP_SLOT_IRQ_LINES, line, 0, CAP_SLOT_ANY, &slot);
     err = give(program, err, slot, SERIAL_DRIVER_SLOT_IRQ);
   }
   return err == SYS_OK ? give_control(program, &setup, control) : err;

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <common/syscall.h>
+#include <memory/budget.h>
 #include <memory/pmm.h>
 #include <irq/driver.h>
 #include <irq/irq.h>
@@ -22,6 +23,8 @@ static bool requested[LINES + 1];  // Latched, and cannot be withdrawn.
 static bool claimed[LINES + 1];
 static bool unmasked[LINES + 1];
 static unsigned signals;
+static size_t live_allocs;
+static bool fail_alloc;
 
 static void update(uint32_t line) {
   if (active[line] && !claimed[line]) {
@@ -94,6 +97,32 @@ void notification_signal(struct notification* notification, uint64_t bits) {
   ++signals;
 }
 
+int budget_cache_init(struct budget_cache* cache, size_t item_size) {
+  cache->layout.item_size = item_size;
+  return 0;
+}
+
+void* budget_zalloc(struct memory_budget* budget, struct budget_cache* cache) {
+  (void)budget;
+  if (fail_alloc) {
+    return NULL;
+  }
+  void* item = calloc(1, cache->layout.item_size);
+  assert(item != NULL);
+  ++live_allocs;
+  return item;
+}
+
+int budget_free(struct memory_budget* budget, struct budget_cache* cache,
+                void* item) {
+  (void)budget;
+  (void)cache;
+  assert(live_allocs != 0 && item != NULL);
+  --live_allocs;
+  free(item);
+  return 0;
+}
+
 enum pmm_result pmm_alloc(size_t frames, uintptr_t* out) {
   assert(frames <= sizeof(ram) / 4096);
   *out = (uintptr_t)ram;
@@ -131,6 +160,93 @@ void kpanic(const char* format, ...) {
   abort();
 }
 
+static void test_shared(struct irq_range all) {
+  struct notification first = {.references = 1};
+  struct notification second = {.references = 1};
+  struct irq* a = NULL;
+  struct irq* b = NULL;
+  struct irq* c = NULL;
+
+  // Invalid flags are rejected.
+  assert(irq_create(NULL, all, LINE, ~0u, &a) == SYS_ERR_INVALID_ARG);
+
+  // Exclusive and shared owners cannot mix.
+  assert(irq_create(NULL, all, LINE, 0, &a) == SYS_OK);
+  assert(irq_create(NULL, all, LINE, IRQ_SHARED, &b) == SYS_ERR_BUSY);
+  irq_release(a);
+
+  assert(irq_create(NULL, all, LINE, IRQ_SHARED, &a) == SYS_OK);
+  assert(irq_create(NULL, all, LINE, 0, &b) == SYS_ERR_BUSY);
+
+  // Out-of-memory fails cleanly without disturbing existing owners.
+  fail_alloc = true;
+  assert(irq_create(NULL, all, LINE, IRQ_SHARED, &b) == SYS_ERR_NO_MEM);
+  fail_alloc = false;
+
+  assert(irq_create(NULL, all, LINE, IRQ_SHARED, &b) == SYS_OK);
+
+  // Binding a second handle without acking it does not deliver to it or block
+  // the first handle.
+  set_active(LINE, true);
+  irq_bind(a, &first, 4);
+  irq_bind(b, &second, 8);
+  assert(delivered() == 0);
+  assert(irq_ack(a) == SYS_OK && delivered() == 1);
+  assert(first.bits == 4 && second.bits == 0 && claimed[LINE]);
+  first.bits = 0;
+
+  // Acking b enables it for subsequent deliveries, without completing a's
+  // in-service interrupt early.
+  assert(irq_ack(b) == SYS_OK && claimed[LINE] && delivered() == 0);
+  assert(irq_ack(a) == SYS_OK && delivered() == 2);
+  assert(first.bits == 4 && second.bits == 8 && claimed[LINE]);
+  first.bits = 0;
+  second.bits = 0;
+
+  // Both must acknowledge before the line is completed; double-acking one
+  // cannot satisfy the other's pending ack.
+  assert(irq_ack(a) == SYS_OK && claimed[LINE] && delivered() == 0);
+  assert(irq_ack(a) == SYS_OK && claimed[LINE] && delivered() == 0);
+  assert(irq_ack(b) == SYS_OK && delivered() == 2);
+  assert(first.bits == 4 && second.bits == 8 && claimed[LINE]);
+  first.bits = 0;
+  second.bits = 0;
+
+  // Unbinding one owner while it holds a pending ack completes the line for
+  // the remaining enabled owner without masking it.
+  assert(irq_ack(a) == SYS_OK && claimed[LINE] && delivered() == 0);
+  irq_bind(b, NULL, 0);
+  assert(second.references == 1 && unmasked[LINE] && !claimed[LINE]);
+  assert(delivered() == 1 && first.bits == 4 && second.bits == 0);
+  first.bits = 0;
+
+  // Re-enabling b and then releasing it while holding a pending ack also
+  // completes the line for a.
+  irq_bind(b, &second, 8);
+  assert(irq_ack(b) == SYS_OK && claimed[LINE] && delivered() == 0);
+  assert(irq_ack(a) == SYS_OK && delivered() == 2);
+  first.bits = 0;
+  second.bits = 0;
+  assert(irq_ack(a) == SYS_OK && claimed[LINE] && delivered() == 0);
+  irq_release(b);
+  assert(second.references == 1 && unmasked[LINE] && !claimed[LINE]);
+  assert(delivered() == 1 && first.bits == 4);
+  first.bits = 0;
+
+  // If an unbound owner remains after the last enabled owner leaves, the line
+  // is masked and completed.
+  assert(irq_create(NULL, all, LINE, IRQ_SHARED, &c) == SYS_OK);
+  irq_release(a);
+  assert(first.references == 1 && !unmasked[LINE] && !claimed[LINE]);
+  assert(irq_create(NULL, all, LINE, 0, &a) == SYS_ERR_BUSY);
+  irq_release(c);
+
+  // Once every shared handle is gone, exclusive creation succeeds again.
+  set_active(LINE, false);
+  assert(irq_create(NULL, all, LINE, 0, &a) == SYS_OK);
+  irq_release(a);
+}
+
 int main(void) {
   struct notification first = {.references = 1};
   struct notification second = {.references = 1};
@@ -154,8 +270,8 @@ int main(void) {
   set_active(LINE, true);
   assert(delivered() == 0 && !unmasked[LINE] && !claimed[LINE]);
 
-  assert(irq_create(all, LINE, &irq) == SYS_OK);
-  assert(irq_create(all, LINE, &irq) == SYS_ERR_BUSY);
+  assert(irq_create(NULL, all, LINE, 0, &irq) == SYS_OK);
+  assert(irq_create(NULL, all, LINE, 0, &irq) == SYS_ERR_BUSY);
   assert(irq_ack(irq) == SYS_ERR_INVALID_ARG);
   irq_bind(irq, &first, 4);
   assert(first.references == 2 && delivered() == 0);
@@ -185,13 +301,16 @@ int main(void) {
   assert(irq_ack(irq) == SYS_OK && delivered() == 1 && claimed[LINE]);
   irq_retain(irq);
   irq_release(irq);
-  assert(claimed[LINE] && irq_create(all, LINE, &irq) == SYS_ERR_BUSY);
+  assert(claimed[LINE] && irq_create(NULL, all, LINE, 0, &irq) == SYS_ERR_BUSY);
   irq_release(irq);
   assert(first.references == 1 && !unmasked[LINE] && !claimed[LINE]);
-  assert(irq_create(all, LINE, &irq) == SYS_OK && delivered() == 0);
+  assert(irq_create(NULL, all, LINE, 0, &irq) == SYS_OK && delivered() == 0);
   irq_bind(irq, &second, 8);
   assert(irq_ack(irq) == SYS_OK && delivered() == 1);
   irq_release(irq);
   assert(second.references == 1);
+
+  test_shared(all);
+  assert(live_allocs == 0);
   puts("Interrupt line tests passed.");
 }

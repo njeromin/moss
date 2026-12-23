@@ -1277,9 +1277,11 @@ void syscall_handler(size_t syscall_num,
                              CAP_RIGHT_READ | CAP_RIGHT_WRITE, &cap);
         struct irq* irq;
         if (result == SYS_OK) {
-          result = args[1] > UINT32_MAX ? SYS_ERR_INVALID_ARG
-                                        : irq_create(irq_range_from_cap(&cap),
-                                                     (uint32_t)args[1], &irq);
+          result = args[1] > UINT32_MAX || args[2] > UINT32_MAX
+                       ? SYS_ERR_INVALID_ARG
+                       : irq_create(caller_proc->budget,
+                                    irq_range_from_cap(&cap), (uint32_t)args[1],
+                                    (uint32_t)args[2], &irq);
         }
         cap_ptr_t assigned_slot = 0;
         if (result == SYS_OK) {
@@ -1289,7 +1291,7 @@ void syscall_handler(size_t syscall_num,
               .object = irq,
           };
           result =
-              cap_table_insert(cnode, (cap_ptr_t)args[2], &cap, &assigned_slot);
+              cap_table_insert(cnode, (cap_ptr_t)args[3], &cap, &assigned_slot);
           if (result != SYS_OK) {
             cap_release(&cap);
           }

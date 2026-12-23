@@ -58,8 +58,8 @@ static int grant_device(const struct program* program, struct pci_function at,
                                    program->vspace, CAP_SLOT_ANY, &slot);
   err = give(program, err, slot, PCI_DRIVER_SLOT_DMA);
   if (err == SYS_OK) {
-    err =
-        sys_irq_create(CAP_SLOT_IRQ_LINES, interrupt_line, CAP_SLOT_ANY, &slot);
+    err = sys_irq_create(CAP_SLOT_IRQ_LINES, interrupt_line, IRQ_SHARED,
+                         CAP_SLOT_ANY, &slot);
     err = give(program, err, slot, PCI_DRIVER_SLOT_IRQ);
   }
   if (err == SYS_OK) {

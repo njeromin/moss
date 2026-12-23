@@ -507,10 +507,11 @@ static inline int sys_irq_range_slice(uint32_t range_slot, uint32_t first,
 }
 
 static inline int sys_irq_create(uint32_t range_slot, uint32_t line,
-                                 uint32_t out_slot, uint32_t* assigned_slot) {
+                                 uint32_t flags, uint32_t out_slot,
+                                 uint32_t* assigned_slot) {
   long r1 = 0;
-  long res = _syscall3_ret(SYSCALL_IRQ_CREATE, (long)range_slot, (long)line,
-                           (long)out_slot, &r1);
+  long res = _syscall4(SYSCALL_IRQ_CREATE, (long)range_slot, (long)line,
+                       (long)flags, (long)out_slot, &r1);
   if (res == SYS_OK && assigned_slot != NULL) {
     *assigned_slot = (uint32_t)r1;
   }
