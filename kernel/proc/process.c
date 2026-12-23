@@ -96,11 +96,12 @@ struct process_end process_get_end(struct process* proc) {
   return end;
 }
 
-void process_kill(struct process* proc, uint32_t state) {
+void process_kill(struct process* proc, uint32_t state, int status) {
   bool irq = spin_lock_irqsave(&proc->lock);
   bool first = !proc->dying;
   if (first) {
     proc->state = state;
+    proc->exit_status = status;
   }
   __atomic_store_n(&proc->dying, true, __ATOMIC_RELEASE);
   for (struct task* task = proc->tasks; task != NULL; task = task->next) {

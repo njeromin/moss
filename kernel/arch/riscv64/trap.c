@@ -201,7 +201,7 @@ void arch_trap_handler(struct trap_frame* tf) {
     console_log(_CONSOLE_LOG_SUBJECT,
                 "Process %zu crashed: %s at %p (value %p).\n", proc->pid, name,
                 (void*)tf->sepc, (void*)tf->stval);
-    process_kill(proc, VSPACE_CRASHED);
+    process_kill(proc, VSPACE_CRASHED, 0);
     sched_exit(-1);
   }
 

@@ -17,3 +17,7 @@ void* realloc(void* pointer, size_t size);
 // Does nothing with NULL. Ends the process if it notices that the pointer was not
 // allocated, was freed before, or that memory next to it was overwritten.
 void free(void* pointer);
+
+// End this process, with all of its threads. Returning from main does the same.
+// A thread which should end alone uses sys_exit.
+_Noreturn void exit(int status);

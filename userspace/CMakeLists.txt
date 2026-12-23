@@ -34,6 +34,7 @@ target_include_directories(userspace_options INTERFACE
 target_link_libraries(userspace_options INTERFACE common)
 
 add_library(libc STATIC
+    libc/src/exit.c
     libc/src/log.c
     libc/src/malloc.c
     libc/src/memory_range.c

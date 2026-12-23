@@ -8,7 +8,7 @@
 // once it is about to do as asked. The next byte seeds TESTCHILD_FUZZ. The channel
 // closes when the process has ended.
 //
-// Its exit status is that of the last thread to exit, so not TESTCHILD_STATUS_EARLY.
+// The exit status is not that of a thread which exits before others.
 #define TESTCHILD_STATUS (-42)
 #define TESTCHILD_STATUS_EARLY 7
 
@@ -16,6 +16,10 @@ enum testchild_action {
   TESTCHILD_EXIT,
   // The main thread exits first, and another sends the reply.
   TESTCHILD_EXIT_THREADS,
+  // These end other threads which are busy or asleep. The first does so by returning
+  // from main, and the second from another thread.
+  TESTCHILD_EXIT_ALL,
+  TESTCHILD_EXIT_ALL_THREAD,
   TESTCHILD_CRASH,
   TESTCHILD_CRASH_THREADS,
   // Make random system calls, many with bad pointers, and then exit.

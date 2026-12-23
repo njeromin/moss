@@ -77,6 +77,8 @@ static bool ended_as_expected(uint32_t vspace, uint8_t action) {
   switch (action) {
     case TESTCHILD_EXIT:
     case TESTCHILD_EXIT_THREADS:
+    case TESTCHILD_EXIT_ALL:
+    case TESTCHILD_EXIT_ALL_THREAD:
       return has_end(vspace, VSPACE_EXITED, TESTCHILD_STATUS);
     case TESTCHILD_CRASH:
     case TESTCHILD_CRASH_THREADS:

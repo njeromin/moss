@@ -50,8 +50,8 @@ void process_release(struct process* proc);
 // End a process. Its memory and capabilities are released before this returns if
 // it has no running tasks, and otherwise soon after, by the last task to exit.
 // The caller must hold a reference. If a task ends its own process, it must exit.
-// The state says why, and is ignored if the process was ending already.
-void process_kill(struct process* proc, uint32_t state);
+// The state and status say why, and are ignored if the process was ending already.
+void process_kill(struct process* proc, uint32_t state, int status);
 
 struct process_end {
   uint32_t state;

@@ -103,6 +103,11 @@ static void late_thread(uintptr_t arg) {
   sys_exit(TESTCHILD_STATUS);
 }
 
+static void exiting_thread(uintptr_t arg) {
+  (void)arg;
+  sys_process_exit(TESTCHILD_STATUS);
+}
+
 // Keep moving itself, and the thread started before it.
 static void migrate_thread(uintptr_t index) {
   size_t count = 1;
@@ -358,7 +363,9 @@ int main(void) {
   switch (action) {
     case TESTCHILD_EXIT_THREADS:
       start(late_thread, 0);
-      return TESTCHILD_STATUS_EARLY;
+      sys_exit(TESTCHILD_STATUS_EARLY);
+    case TESTCHILD_EXIT_ALL:
+    case TESTCHILD_EXIT_ALL_THREAD:
     case TESTCHILD_CRASH_THREADS:
     case TESTCHILD_THREADS:
       start_threads();
@@ -379,7 +386,12 @@ int main(void) {
   reply();
   switch (action) {
     case TESTCHILD_EXIT:
+    case TESTCHILD_EXIT_ALL:
       return TESTCHILD_STATUS;
+    case TESTCHILD_EXIT_ALL_THREAD:
+      start(exiting_thread, 0);
+      sleep_thread(0);
+      break;
     case TESTCHILD_CRASH:
     case TESTCHILD_CRASH_THREADS:
       crash();

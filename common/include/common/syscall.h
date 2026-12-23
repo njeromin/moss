@@ -5,7 +5,10 @@
 
 // Core Lifecycle Syscalls
 #define SYSCALL_YIELD 0x00
+// End the calling task, and the process if it was the last one.
 #define SYSCALL_EXIT 0x01
+// End the process, with all of its tasks.
+#define SYSCALL_PROCESS_EXIT 0x04
 // Print one line of at most DEBUG_LOG_MAX_BYTES to the kernel console.
 #define SYSCALL_DEBUG_LOG 0x02
 #define DEBUG_LOG_MAX_BYTES 256
@@ -37,8 +40,8 @@
 // Whether and how it has ended, one of the values below. This is known before
 // anything it owns is released, such as its channels, and never changes again.
 #define VSPACE_STATE 3
-// What the last of its tasks passed to SYSCALL_EXIT, as an int. Zero unless the state
-// is VSPACE_EXITED.
+// What was passed to SYSCALL_PROCESS_EXIT, or by the last of its tasks to
+// SYSCALL_EXIT, as an int. Zero unless the state is VSPACE_EXITED.
 #define VSPACE_EXIT_STATUS 4
 
 #define VSPACE_ALIVE 0  // Or not started yet.

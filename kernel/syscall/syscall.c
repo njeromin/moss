@@ -88,6 +88,13 @@ void syscall_handler(size_t syscall_num,
         break;
       }
 
+    case SYSCALL_PROCESS_EXIT:
+      {
+        process_kill(caller_proc, VSPACE_EXITED, (int)args[0]);
+        sched_exit((int)args[0]);
+        break;
+      }
+
     case SYSCALL_CPU_INFO:
       {
         if (args[0] == CPU_INFO_COUNT) {
@@ -518,7 +525,7 @@ void syscall_handler(size_t syscall_num,
                                   CAP_RIGHT_WRITE, &cap_vspace);
         }
         if (result == SYS_OK) {
-          process_kill(cap_vspace.object, VSPACE_DESTROYED);
+          process_kill(cap_vspace.object, VSPACE_DESTROYED, 0);
           cap_release(&cap_vspace);
         }
         *ret0 = (trap_register_t)result;

@@ -125,6 +125,12 @@ static inline _Noreturn void sys_exit(int code) {
   }
 }
 
+static inline _Noreturn void sys_process_exit(int code) {
+  _syscall1(SYSCALL_PROCESS_EXIT, code);
+  for (;;) {
+  }
+}
+
 static inline int sys_debug_log(const char* text, size_t length) {
   return (int)_syscall2(SYSCALL_DEBUG_LOG, (long)text, (long)length, NULL);
 }
