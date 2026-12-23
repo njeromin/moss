@@ -47,7 +47,27 @@ static void expect_problem(const char* line, const char* expected) {
   expect_end();
 }
 
+static void expect_root(const char* arguments, const char* expected) {
+  char* copy = strdup(arguments);
+  size_t length = 0;
+  const char* found = namespace_root_argument(copy, &length);
+  assert((found == NULL) == (expected == NULL));
+  if (found != NULL) {
+    assert(length == strlen(expected) && memcmp(found, expected, length) == 0);
+  }
+  free(copy);
+}
+
 int main(void) {
+  expect_root("", NULL);
+  expect_root("  quiet noroot=label:a \"x root=label:b\"", NULL);
+  expect_root("root=label:a", "label:a");
+  expect_root(" quiet root=uuid:1  verbose", "uuid:1");
+  expect_root("root=label:a root=label:b", "label:b");
+  expect_root("root=label:\"a b\" c", "label:\"a b\"");
+  expect_root("root=\"label:a", "\"label:a");
+  expect_root("root=", "");
+
   start("");
   expect_end();
   start("\n  \n# only a comment");

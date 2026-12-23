@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <syscall.h>
 #include <common/cpio.h>
+#include <common/fdt.h>
 #include <blk/client.h>
 #include <fsd/client.h>
 #include <program/console.h>
@@ -102,12 +103,12 @@ static void use_clock(const void* dtb) {
   }
 }
 
-// Hide the messages from starting the system. Those after a shell has stopped may say
-// why, so they stay.
+// Hide the messages from starting the system, unless they say that something is wrong with
+// the root. Those after a shell has stopped may say why, so they stay.
 static void clear_screen(uint32_t serial) {
   static const char clear[] = "\x1b[2J\x1b[H";
   static bool cleared;
-  if (!cleared) {
+  if (!cleared && !mounts_doubtful()) {
     cleared = true;
     serial_write(serial, clear, sizeof(clear) - 1);
   }
@@ -169,6 +170,25 @@ static void use_serial(const void* dtb) {
   use_shell(control);
 }
 
+// Get what the boot loader was told to pass on, or NULL.
+static const char* boot_arguments(const void* dtb) {
+  struct fdt_node node;
+  if (fdt_root(dtb, &node) != 0 || fdt_first_child(dtb, &node, &node) != 0) {
+    return NULL;
+  }
+  do {
+    const char* arguments;
+    size_t length;
+    if (fdt_node_name_is(dtb, &node, "chosen")) {
+      return fdt_property_string(dtb, &node, "bootargs", &arguments, &length) ==
+                     0
+                 ? arguments
+                 : NULL;
+    }
+  } while (fdt_next_sibling(dtb, &node, &node) == 0);
+  return NULL;
+}
+
 int main(void) {
   const void* dtb;
   size_t dtb_size;
@@ -186,7 +206,7 @@ int main(void) {
   use_pci(dtb);
   struct cpio_file config;
   bool has_config = find_file("namespace", &config);
-  mounts_arrange(has_config ? &config : NULL);
+  mounts_arrange(boot_arguments(dtb), has_config ? &config : NULL);
   use_serial(dtb);
   return 0;
 }

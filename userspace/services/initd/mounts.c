@@ -19,6 +19,7 @@ struct filesystem {
 
 static struct filesystem filesystems[MAX_FILESYSTEMS];
 static size_t filesystem_count;
+static bool doubtful;
 
 void mounts_add(uint32_t channel) {
   if (filesystem_count == MAX_FILESYSTEMS) {
@@ -77,15 +78,19 @@ static const char* apply_rule(const struct namespace_rule* rule) {
     return "this disk has another path already";
   }
   found->path = rule->path;
+  doubtful = doubtful || several;
   return several ? "several disks are like this, using the first" : NULL;
 }
 
 // The text has to stay, as the paths are in it.
-static void apply(char* text, const char* name) {
+static void apply(char* text, const char* name, bool ignore_root) {
   struct namespace_config config = {.text = text};
   struct namespace_rule rule;
   const char* problem;
   while (namespace_config_next(&config, &rule, &problem)) {
+    if (problem == NULL && ignore_root && strcmp(rule.path, "/") == 0) {
+      continue;
+    }
     if (problem == NULL) {
       problem = apply_rule(&rule);
     }
@@ -95,7 +100,36 @@ static void apply(char* text, const char* name) {
   }
 }
 
-static void apply_file(const struct cpio_file* file) {
+// Use the root from the arguments. Returns false if they do not have any.
+static bool request_root(const char* arguments) {
+  static const char path[] = "/ ";
+  size_t length;
+  const char* source = namespace_root_argument(arguments, &length);
+  if (source == NULL) {
+    return false;
+  }
+  const char* problem = "there is not enough memory";
+  char* text = malloc(sizeof(path) + length);
+  if (text != NULL) {
+    // The same as a line in a file.
+    memcpy(text, path, sizeof(path) - 1);
+    memcpy(text + sizeof(path) - 1, source, length);
+    text[sizeof(path) - 1 + length] = '\0';
+    struct namespace_config config = {.text = text};
+    struct namespace_rule rule;
+    namespace_config_next(&config, &rule, &problem);
+    if (problem == NULL) {
+      problem = apply_rule(&rule);
+    }
+  }
+  if (problem != NULL) {
+    log_line("initd: root= in the boot arguments: %s", problem);
+    doubtful = true;
+  }
+  return true;
+}
+
+static void apply_file(const struct cpio_file* file, bool ignore_root) {
   char* text = malloc(file->size + 1);
   if (text == NULL) {
     log_line("initd: not enough memory to read %s", file->name);
@@ -103,7 +137,7 @@ static void apply_file(const struct cpio_file* file) {
   }
   memcpy(text, file->data, file->size);
   text[file->size] = '\0';
-  apply(text, file->name);
+  apply(text, file->name, ignore_root);
 }
 
 static int read_all(uint32_t channel, char* text, size_t size) {
@@ -148,18 +182,20 @@ static void apply_root(uint32_t root) {
     return;
   }
   text[attr.size] = '\0';
-  apply(text, CONFIG_PATH);
+  apply(text, CONFIG_PATH, false);
 }
 
-void mounts_arrange(const struct cpio_file* config) {
+void mounts_arrange(const char* arguments, const struct cpio_file* config) {
+  bool requested = arguments != NULL && request_root(arguments);
   if (filesystem_count == 0) {
     return;
   }
   if (config != NULL) {
-    apply_file(config);
+    apply_file(config, requested);
   }
   struct filesystem* root = find_path("/");
-  for (size_t i = 0; root == NULL && i < filesystem_count; ++i) {
+  // Programs could change the wrong disk if this was not the requested one.
+  for (size_t i = 0; !requested && root == NULL && i < filesystem_count; ++i) {
     if (filesystems[i].path == NULL) {
       root = &filesystems[i];
       root->path = "/";
@@ -167,6 +203,8 @@ void mounts_arrange(const struct cpio_file* config) {
   }
   if (root != NULL) {
     apply_root(root->channel);
+  } else {
+    log_line("initd: there is no root directory");
   }
   // Show the others too, so that nobody has to wonder where they are.
   char number = '1';
@@ -185,6 +223,10 @@ void mounts_arrange(const struct cpio_file* config) {
     log_line("initd: disk %u \"%s\" is at %s", (unsigned)i + 1,
              filesystem->info.label, filesystem->path);
   }
+}
+
+bool mounts_doubtful(void) {
+  return doubtful;
 }
 
 void mounts_open(struct program_startup* startup) {

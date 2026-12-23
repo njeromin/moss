@@ -40,7 +40,7 @@ class Failure(Exception):
 
 class Machine:
     def __init__(self, qemu, build_dir, cpu_count, disk, writable=False,
-                 extra_disks=()):
+                 extra_disks=(), arguments=None):
         args = [qemu, "-machine", "virt,iommu-sys=on",
                 "-cpu", "rv64,ssdbltrp=true,smdbltrp=true,zicfilp=true",
                 "-m", "1G", "-smp", str(cpu_count),
@@ -53,8 +53,11 @@ class Machine:
                      f"readonly={'off' if writable else 'on'}",
                      "-device", "virtio-blk-pci,drive=d,iommu_platform=on,"
                      "disable-legacy=on"]
+        if arguments is not None:
+            args += ["-append", arguments]
         for i, extra in enumerate(extra_disks):
-            args += ["-drive", f"if=none,id=e{i},format=raw,file={extra}",
+            args += ["-drive", f"if=none,id=e{i},format=raw,file={extra},"
+                     f"readonly={'off' if writable else 'on'}",
                      "-device", f"virtio-blk-pci,drive=e{i},iommu_platform=on,"
                      "disable-legacy=on"]
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE,
@@ -573,6 +576,8 @@ def test_same_labels(qemu, build_dir, directory):
     m = Machine(qemu, build_dir, 2, None, extra_disks=disks)
     try:
         log = m.until(b"Type help for a list of commands.\r\n/ $ ")
+        if b"\x1b[2J" in log:
+            raise Failure("the warning is hidden")
         for line in (b"several disks are like this, using the first\r\n",
                      b"/etc/namespace line 1: several disks are like this\r\n"):
             if line not in log:
@@ -581,6 +586,47 @@ def test_same_labels(qemu, build_dir, directory):
                b"1\n0\n2\n3\n")
     finally:
         m.close()
+
+
+def test_root_argument(qemu, build_dir, directory):
+    uuid = "89abcdef-0123-4567-89ab-cdef01234567"
+    disks = [make_small_disk(f"{directory}/moss.img", {"name": b"moss\n"}, "-L", "moss_root"),
+             make_small_disk(f"{directory}/wanted.img",
+                             {"name": b"wanted\n", "etc/namespace": b"/first label:moss_root\n"},
+                             "-L", "my disk", "-U", uuid)]
+    names = b"cat name mnt/disk1/name mnt/disk2/name"
+    missing = b"name: no such file or directory\nmoss\nwanted\n"
+    clear = b"\x1b[2J"
+    results = []
+
+    def check(arguments, problem, command, output):
+        m = Machine(qemu, build_dir, 1, None, extra_disks=disks, arguments=arguments)
+        try:
+            log = m.until(b"Type help for a list of commands.\r\n/ $ ")
+            # Problems have to stay on the screen.
+            if (clear in log) != (problem is None) or (problem or b"") not in log or \
+                    (problem is None and b"root= in" in log):
+                raise Failure(f"{arguments}: {log[-2000:]!r}")
+            expect(m.run(command), output)
+        except Failure as error:
+            results.append(str(error))
+        finally:
+            m.close()
+
+    # Two at a time, as others run too.
+    cases = (
+        (f"quiet root=uuid:{uuid}", None, b"cat name first/name", b"wanted\nmoss\n"),
+        ('root=label:gone root=label:"my disk"', None, b"cat name first/name", b"wanted\nmoss\n"),
+        ("root=label:gone", b"root= in the boot arguments: there is no such disk", names, missing),
+        ("root=disk1", b"has to be followed by label: or uuid:", b"ls", b"mnt/\n"))
+    for i in range(0, len(cases), 2):
+        threads = [threading.Thread(target=check, args=case) for case in cases[i:i + 2]]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    if results:
+        raise Failure("; ".join(results))
 
 
 def test_without_disk(qemu, build_dir):
@@ -613,7 +659,8 @@ def main():
         writing = [("writing", test_writing, disk, text)] if has_mlibc(build_dir) else []
         threads = [threading.Thread(target=check, args=args) for args in (
             ("without a disk", test_without_disk), ("two disks", test_two_disks, disk),
-            ("namespace file", test_namespace_file, directory), ("same labels", test_same_labels, directory), *writing,
+            ("namespace file", test_namespace_file, directory), ("same labels", test_same_labels, directory),
+            ("root argument", test_root_argument, directory), *writing,
             *((f"{n} CPUs", test_with_disk, n, disk, text) for n in (1, 2, 4)))]
         for thread in threads:
             thread.start()

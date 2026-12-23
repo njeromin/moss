@@ -41,7 +41,13 @@ The first disk with the label `moss_root` is the root, or the first of all if th
 "/mnt/my usb"  uuid:01234567-89ab-cdef-0123-456789abcdef
 ```
 
-Disks which are not in there appear as `/mnt/disk1` and so on. `mke2fs -L` or `e2label` give a disk a label.
+To use another root, pass `root=` with a label or UUID in the boot arguments. `QEMU_BOOT_ARGS` sets those for the `run` and `debug` targets. If there is no such disk, the system starts without a root directory.
+
+```sh
+cmake --preset riscv64-debug -DQEMU_BOOT_ARGS=root=label:home
+```
+
+Disks which are not in `/etc/namespace` appear as `/mnt/disk1` and so on. `mke2fs -L` or `e2label` give a disk a label.
 
 To make a disk from a directory:
 

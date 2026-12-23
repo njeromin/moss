@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <fsd/protocol.h>
 
 // Reader for files which describe a namespace, with a path and what is there on each
@@ -31,3 +32,8 @@ struct namespace_config {
 // is NULL if there is a rule, or says what is wrong with the line.
 bool namespace_config_next(struct namespace_config* config,
                            struct namespace_rule* rule, const char** problem);
+
+// Find what follows "root=" in the arguments which the system was started with, such as
+// "root=label:home". The last one counts. It has the same form as in a file, with quotes,
+// and is not checked. Returns NULL if there is none.
+const char* namespace_root_argument(const char* arguments, size_t* length);

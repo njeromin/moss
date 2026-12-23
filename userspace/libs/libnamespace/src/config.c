@@ -136,3 +136,22 @@ bool namespace_config_next(struct namespace_config* config,
   }
   return false;
 }
+
+const char* namespace_root_argument(const char* arguments, size_t* length) {
+  const char* found = NULL;
+  while (*arguments != '\0') {
+    const char* start = arguments;
+    bool quoted = false;
+    while (*arguments != '\0' && (quoted || !is_space(*arguments))) {
+      quoted = quoted != (*arguments++ == '"');
+    }
+    if (strncmp(start, "root=", 5) == 0) {
+      found = start + 5;
+      *length = (size_t)(arguments - found);
+    }
+    while (is_space(*arguments)) {
+      ++arguments;
+    }
+  }
+  return found;
+}
