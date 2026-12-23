@@ -47,20 +47,4 @@ To use another root:
 cmake --preset riscv64-debug -DQEMU_BOOT_ARGS=root=label:home
 ```
 
-If `root=` is missing or there is no such disk, the system starts without a root directory. Disks which are not in `/etc/namespace` appear as `/mnt/disk1` and so on. `mke2fs -L` or `e2label` give a disk a label.
-
-To make a disk from a directory:
-
-```sh
-mke2fs -t ext2 -L moss_root -d /path/to/directory /path/to/disk.img 64M
-```
-
-Programs can write to the disk, so keep a copy of images which matter. If the machine stops within about a second of a write, the disk can only be read until it has been checked with `e2fsck -f /path/to/disk.img`. That is done for the build's `disk.img` each time.
-
-### Programs with a standard C library
-
-[mlibc](https://github.com/managarm/mlibc) is used to run programs written for POSIX. It is downloaded and built if [Meson](https://mesonbuild.com) 1.3 or newer, Ninja and Git are installed, and left out otherwise. The port is in `ports/mlibc`, and `userspace/tests/mlibctest` shows how to build a program with it.
-
-The Lua interpreter is built with it, and is on the build's `disk.img`. Type `lua` for a prompt or `lua script.lua` to run a script. For other disks, copy `userspace/lua.elf` to `/bin/lua`.
-
-There is no `fork` or dynamic linking yet. Files can be written, but their permissions and dates cannot be set. The date is in UTC, and comes from the real-time clock of the machine.
+If `root=` is missing or there is no such disk, the system starts without a root directory. Disks which are not in `/etc/namespace` appear as `/mnt/disk1` and so on. `mke2fs -L` or `e2label` give a disk a label
