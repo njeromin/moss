@@ -19,7 +19,7 @@ static struct pci_host_bridge host_bridge;
 
 // Read the memory windows from <PCI address, CPU address, size> entries. Returns
 // false if there are too many.
-static bool read_windows(const struct device_tree_device* device,
+static bool read_windows(const struct fdt_device* device,
                          struct pci_host_bridge* bridge) {
   const void* data;
   size_t size;
@@ -57,7 +57,7 @@ static bool read_windows(const struct device_tree_device* device,
 }
 
 // Fill in host_bridge. Returns NULL on success or the reason for ignoring it.
-static const char* read_bridge(const struct device_tree_device* device) {
+static const char* read_bridge(const struct fdt_device* device) {
   const void* data;
   size_t size;
   if (fdt_get_property(device->dtb, &device->node, "bus-range", &data, &size) ==
@@ -81,7 +81,7 @@ static const char* read_bridge(const struct device_tree_device* device) {
   return NULL;
 }
 
-static void visit(const struct device_tree_device* device, void* context) {
+static void visit(const struct fdt_device* device, void* context) {
   bool* found = context;
   const char* problem = "only one is supported";
   if (!*found) {

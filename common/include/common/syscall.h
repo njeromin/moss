@@ -55,6 +55,10 @@
 #define SYSCALL_MEMORY_RANGE_INFO 0x16
 // Create a capability for a page-aligned part of a memory range.
 #define SYSCALL_MEMORY_RANGE_SLICE 0x17
+// Create a memory range for device registers, given by their physical address in
+// whole pages. Fails with SYS_ERR_INVALID_ARG if any of it is RAM or cannot be
+// addressed, and with SYS_ERR_BUSY if the kernel uses any of it.
+#define SYSCALL_DEVICE_RANGE_CREATE 0x1a
 
 // SYSCALL_MEMORY_RANGE_INFO fields
 #define MEMORY_RANGE_SIZE 0
@@ -184,6 +188,8 @@ enum syscall_error {
 #define CAP_SLOT_DEVICE_TREE 8
 // Interrupt lines, if the machine has a supported controller
 #define CAP_SLOT_IRQ_LINES 9
+// The right to use the registers of any device which the kernel does not use
+#define CAP_SLOT_DEVICE_MEMORY 10
 
 // Special slot specifier to request the next free slot
 #define CAP_SLOT_ANY ((uint32_t)-1)

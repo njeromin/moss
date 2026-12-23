@@ -42,7 +42,7 @@ struct probe_context {
   cpu_hardware_id_t boot_cpu;
 };
 
-static void probe(const struct device_tree_device* device, void* context) {
+static void probe(const struct fdt_device* device, void* context) {
   const struct probe_context* probe = context;
   if (irqs != NULL) {
     console_log(_CONSOLE_LOG_SUBJECT,

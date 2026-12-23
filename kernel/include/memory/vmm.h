@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <arch/memory/paging.h>
@@ -45,6 +46,9 @@ enum vmm_status vmm_map_pages(struct vmm_space* space, virt_addr_t virt,
 // the existing mapping. Relies on the platform making the physical range
 // uncacheable.
 void* vmm_map_device(phys_addr_t phys, size_t size);
+
+// Whether vmm_map_device was called for any of these pages.
+bool vmm_is_kernel_device(phys_addr_t phys, size_t size);
 
 enum vmm_status vmm_unmap(struct vmm_space* space, virt_addr_t virt,
                           size_t size);

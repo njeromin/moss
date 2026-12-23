@@ -48,86 +48,60 @@ target_link_libraries(userspace_crt PUBLIC userspace_options)
 
 find_program(PYTHON NAMES python3 python REQUIRED)
 
-# Helper function to register a user-space programme target for inclusion in the
-# initramfs CPIO archive.
-# ARCHIVE_PATH specifies the relative path inside the archive (defaults to target name).
-function(register_userspace_program target)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "ARCHIVE_PATH" "")
-    if(NOT ARG_ARCHIVE_PATH)
-        set(ARG_ARCHIVE_PATH "${target}")
-    endif()
-    get_property(registered_targets GLOBAL PROPERTY USERSPACE_ARCHIVE_TARGETS)
-    if("${target}" IN_LIST registered_targets)
-        return()
-    endif()
-    set_property(GLOBAL APPEND PROPERTY USERSPACE_ARCHIVE_TARGETS "${target}")
-    set_property(GLOBAL APPEND PROPERTY USERSPACE_ARCHIVE_PATHS "${ARG_ARCHIVE_PATH}")
-endfunction()
-
-# Helper function to define a standard user-space executable and register it
-# automatically for inclusion in the initramfs CPIO archive.
-function(add_userspace_executable target)
-    add_executable(${target} ${ARGN})
-    target_link_libraries(${target} PRIVATE libc userspace_options userspace_crt common)
-    set_target_properties(${target} PROPERTIES SUFFIX .elf
-        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/userspace")
-    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${USERSPACE_LINKER_SCRIPT}")
-    register_userspace_program(${target})
-endfunction()
-
 # User-space libraries and programme subdirectories
 add_subdirectory(libfsd)
 add_subdirectory(libprogram)
 add_subdirectory(libpci)
 add_subdirectory(libblk)
+add_subdirectory(libserial)
+add_subdirectory(libservices)
 add_subdirectory(services/initd)
 add_subdirectory(services/ext2d)
+add_subdirectory(services/ns16550d)
 add_subdirectory(services/pcid)
-add_subdirectory(services/testchild)
+add_subdirectory(services/shell)
 add_subdirectory(services/virtioblkd)
-
-# List of user-space programmes to package into the CPIO newc archive.
-# Future programmes or services can be added to this list or registered using
-# register_userspace_program(<target> [ARCHIVE_PATH <name>]).
-set(USERSPACE_PROGRAMS
-    initd
-    ext2d
-    pcid
-    testchild
-    virtioblkd
-)
-
-foreach(prog IN LISTS USERSPACE_PROGRAMS)
-    register_userspace_program("${prog}")
-endforeach()
-
-get_property(archive_targets GLOBAL PROPERTY USERSPACE_ARCHIVE_TARGETS)
-get_property(archive_paths GLOBAL PROPERTY USERSPACE_ARCHIVE_PATHS)
+add_subdirectory(programs/hello)
+add_subdirectory(tests/systemtest)
+add_subdirectory(tests/testchild)
+add_subdirectory(tests/testconsole)
 
 set(INITRAMFS_ARCHIVE "${PROJECT_BINARY_DIR}/initramfs.cpio" CACHE FILEPATH
     "Path to generated initramfs CPIO archive")
 
-set(cpio_entries)
-list(LENGTH archive_targets target_count)
-if(target_count GREATER 0)
-    math(EXPR last_idx "${target_count} - 1")
-    foreach(idx RANGE ${last_idx})
-        list(GET archive_targets ${idx} tgt)
-        list(GET archive_paths ${idx} path_in_archive)
-        list(APPEND cpio_entries "--entry" "$<TARGET_FILE:${tgt}>:${path_in_archive}")
+# Package programmes into a CPIO newc archive. Each is a target, or name=target to
+# give it another name in the archive.
+function(add_initramfs output)
+    set(entries)
+    set(targets)
+    foreach(programme IN LISTS ARGN)
+        string(REGEX MATCH "^([^=]+)=(.+)$" renamed "${programme}")
+        if(renamed)
+            set(name "${CMAKE_MATCH_1}")
+            set(target "${CMAKE_MATCH_2}")
+        else()
+            set(name "${programme}")
+            set(target "${programme}")
+        endif()
+        list(APPEND entries "--entry" "$<TARGET_FILE:${target}>:${name}")
+        list(APPEND targets "${target}")
     endforeach()
-endif()
+    add_custom_command(
+        OUTPUT "${output}"
+        COMMAND "${PYTHON}" "${PROJECT_SOURCE_DIR}/cmake/create_cpio.py"
+            --output "${output}"
+            ${entries}
+        DEPENDS ${targets} "${PROJECT_SOURCE_DIR}/cmake/create_cpio.py"
+        COMMENT "Generating CPIO newc initramfs archive (${output})"
+        VERBATIM
+    )
+endfunction()
 
-add_custom_command(
-    OUTPUT "${INITRAMFS_ARCHIVE}"
-    COMMAND "${PYTHON}" "${PROJECT_SOURCE_DIR}/cmake/create_cpio.py"
-        --output "${INITRAMFS_ARCHIVE}"
-        ${cpio_entries}
-    DEPENDS ${archive_targets} "${PROJECT_SOURCE_DIR}/cmake/create_cpio.py"
-    COMMENT "Generating CPIO newc initramfs archive (${INITRAMFS_ARCHIVE})"
-    VERBATIM
-)
+set(SERVICES ext2d ns16550d pcid virtioblkd)
+add_initramfs("${INITRAMFS_ARCHIVE}" initd shell ${SERVICES})
+# The kernel starts whatever is called initd.
+set(TEST_INITRAMFS_ARCHIVE "${PROJECT_BINARY_DIR}/initramfs-test.cpio")
+add_initramfs("${TEST_INITRAMFS_ARCHIVE}" initd=systemtest testchild ${SERVICES})
 
-add_custom_target(initramfs ALL DEPENDS "${INITRAMFS_ARCHIVE}")
-add_custom_target(userspace DEPENDS ${archive_targets} initramfs)
-
+add_custom_target(initramfs ALL
+    DEPENDS "${INITRAMFS_ARCHIVE}" "${TEST_INITRAMFS_ARCHIVE}")

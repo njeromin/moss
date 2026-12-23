@@ -230,7 +230,7 @@ int irq_test(const void* dtb) {
   int err = sys_irq_range_slice(CAP_SLOT_IRQ_LINES, 1, 1, CAP_SLOT_ANY, &slot);
   if (err == SYS_ERR_INVALID_CAP ||
       fdt_find_compatible(dtb, "pci-host-ecam-generic", &bridge) != 0) {
-    log_line("initd: interrupt test skipped");
+    log_line("systemtest: interrupt test skipped");
     return 0;
   }
   if (err != SYS_OK || sys_cap_delete(slot) != SYS_OK ||
@@ -246,7 +246,7 @@ int irq_test(const void* dtb) {
   if (failed_step != 0) {
     return failed_step;
   }
-  log_line("initd: interrupt ownership test passed");
+  log_line("systemtest: interrupt ownership test passed");
 
   bool found;
   if (!test_device_open(DEVICE, DEVICE_ID, PCI_COMMAND_MEMORY, &device,
@@ -266,7 +266,7 @@ int irq_test(const void* dtb) {
       }
     }
     test_device_close(&device);
-    log_line("initd: interrupt delivery test passed");
+    log_line("systemtest: interrupt delivery test passed");
   }
   sys_cap_delete(wake);
   return 0;

@@ -7,6 +7,8 @@
 #include <memory/memory_map.h>
 #include <memory/pmm.h>
 
+#define MAX_KERNEL_DEVICES 32
+
 static struct vmm_space kernel_space;
 
 enum vmm_status vmm_init(void) {
@@ -134,13 +136,34 @@ enum vmm_status vmm_map_pages(struct vmm_space* space, virt_addr_t virt,
              : VMM_ERROR;
 }
 
+// Pages of devices which the kernel uses. Only changes while a single CPU is running.
+static struct {
+  phys_addr_t start;
+  phys_addr_t end;
+} kernel_devices[MAX_KERNEL_DEVICES];
+
+static size_t kernel_device_count;
+
+bool vmm_is_kernel_device(phys_addr_t phys, size_t size) {
+  for (size_t i = 0; i < kernel_device_count; ++i) {
+    if (phys < kernel_devices[i].end && kernel_devices[i].start < phys + size) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void* vmm_map_device(phys_addr_t phys, size_t size) {
   if (size == 0 || phys >= DIRECT_MAP_PHYS_LIMIT ||
-      size > DIRECT_MAP_PHYS_LIMIT - phys) {
+      size > DIRECT_MAP_PHYS_LIMIT - phys ||
+      kernel_device_count == MAX_KERNEL_DEVICES) {
     return NULL;
   }
   uintptr_t start = align_down(phys, PAGE_SIZE);
   uintptr_t end = align_up(phys + size, PAGE_SIZE);
+  kernel_devices[kernel_device_count].start = start;
+  kernel_devices[kernel_device_count].end = end;
+  ++kernel_device_count;
   for (uintptr_t page = start; page < end; page += PAGE_SIZE) {
     uintptr_t virt = arch_phys_to_virt(page);
     uintptr_t mapped;

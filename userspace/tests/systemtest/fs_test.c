@@ -125,7 +125,7 @@ static bool log_tree(uint32_t directory, char* path, int depth) {
     strlcpy(path + length + 1, entry.name, MAX_PATH - length - 1);
 
     if (entry.type == FSD_NODE_SYMLINK || entry.type == FSD_NODE_OTHER) {
-      log_line("initd: found %s %s", path,
+      log_line("systemtest: found %s %s", path,
                entry.type == FSD_NODE_SYMLINK ? "symlink" : "other");
     } else {
       uint32_t channel;
@@ -137,12 +137,12 @@ static bool log_tree(uint32_t directory, char* path, int depth) {
       }
       bool ok;
       if (entry.type == FSD_NODE_DIR) {
-        log_line("initd: found %s directory", path);
+        log_line("systemtest: found %s directory", path);
         ok = log_tree(channel, path, depth + 1);
       } else {
         uint32_t hash;
         ok = hash_file(channel, attr.size, &hash);
-        log_line("initd: found %s file %u %08x", path, (unsigned)attr.size,
+        log_line("systemtest: found %s file %u %08x", path, (unsigned)attr.size,
                  hash);
       }
       fsd_client_close(channel);
@@ -157,7 +157,7 @@ static bool log_tree(uint32_t directory, char* path, int depth) {
 int fs_test(uint32_t root_channel, bool* is_test) {
   root = root_channel;
   uint32_t file;
-  *is_test = fsd_client_open(root, "initd-fs-test/hello.txt", 0, &file, NULL) ==
+  *is_test = fsd_client_open(root, "fs-test/hello.txt", 0, &file, NULL) ==
              FSD_SUCCESS;
   if (!*is_test) {
     return 0;
@@ -168,7 +168,7 @@ int fs_test(uint32_t root_channel, bool* is_test) {
     failed_step = test_many();
   }
   if (failed_step == 0) {
-    log_line("initd: checking files");
+    log_line("systemtest: checking files");
     char path[MAX_PATH] = "";
     failed_step = log_tree(root, path, 0) ? 0 : 7;
   }

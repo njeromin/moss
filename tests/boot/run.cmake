@@ -1,5 +1,5 @@
-# Boot the real kernel and initramfs, checking that initd starts pcid and that it
-# finds a known device. The kernel does not shut down, so QEMU is stopped by the
+# Boot the real kernel with systemtest in the place of initd, checking that its tests
+# pass and that pcid finds known devices. The kernel does not shut down, so QEMU is stopped by the
 # timeout. Run after building with:
 #   cmake -DBUILD_DIR=build/riscv64-debug -P tests/boot/run.cmake
 find_program(QEMU NAMES qemu-system-riscv64 REQUIRED)
@@ -36,32 +36,34 @@ foreach(cpu_count IN ITEMS 1 2)
             -device virtio-blk-pci,addr=06.0,drive=blocks,iommu_platform=on,disable-legacy=on,logical_block_size=4096,physical_block_size=4096
             -cpu rv64,ssdbltrp=true,smdbltrp=true,zicfilp=true
             -m 1G -smp ${cpu_count} -bios default -kernel "${BUILD_DIR}/kernel.elf"
-            -initrd "${BUILD_DIR}/initramfs.cpio" -nographic
+            -initrd "${BUILD_DIR}/initramfs-test.cpio" -nographic
         OUTPUT_VARIABLE output ERROR_VARIABLE errors
         TIMEOUT 8)
     foreach(expected
-            "initd: self test passed"
-            "initd: memory test passed"
-            "initd: IPC test passed"
-            "initd: affinity test passed"
-            "initd: malloc test passed"
-            "initd: limits test passed"
-            "initd: program test passed"
-            "initd: process test passed"
-            "initd: DMA lifetime test passed"
-            "initd: DMA device test passed"
-            "initd: interrupt ownership test passed"
-            "initd: interrupt delivery test passed"
+            "systemtest: self test passed"
+            "systemtest: memory test passed"
+            "systemtest: IPC test passed"
+            "systemtest: affinity test passed"
+            "systemtest: malloc test passed"
+            "systemtest: limits test passed"
+            "systemtest: device range test passed"
+            "systemtest: program test passed"
+            "systemtest: process test passed"
+            "systemtest: DMA lifetime test passed"
+            "systemtest: DMA device test passed"
+            "systemtest: interrupt ownership test passed"
+            "systemtest: interrupt delivery test passed"
             "pcid: 00:00[.]0 1b36:0008 class 060000"
             "pcid: 00:01[.]0 1b36:0005 class 00ff00"
             "pcid: 00:01[.]0 bar 0 at 0x40000000, 4 KiB"
             "pcid: 00:02[.]0 interrupt line 34"
             "pcid: found 7 functions"
-            "initd: writable disk test passed with 512-byte blocks"
-            "initd: writable disk test passed with 4096-byte blocks"
-            "initd: read-only disk test passed with 512-byte blocks"
+            "systemtest: writable disk test passed with 512-byte blocks"
+            "systemtest: writable disk test passed with 4096-byte blocks"
+            "systemtest: read-only disk test passed with 512-byte blocks"
             "virtioblkd: disk is not supported, or would bypass the IOMMU"
-            "initd: disk is not available")
+            "systemtest: disk is not available"
+            "systemtest: finished")
         if(NOT output MATCHES "${expected}")
             message(FATAL_ERROR "Missing \"${expected}\" with ${cpu_count} CPUs:\n${output}\n${errors}")
         endif()

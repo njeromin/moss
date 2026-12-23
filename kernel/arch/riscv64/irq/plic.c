@@ -98,8 +98,8 @@ static bool cpu_controller(const void* dtb, cpu_hardware_id_t cpu_id,
 
 // Contexts are numbered by their position in interrupts-extended, which lists
 // <CPU interrupt controller, cause> pairs.
-static bool find_context(const struct device_tree_device* device,
-                         cpu_hardware_id_t cpu, size_t* out) {
+static bool find_context(const struct fdt_device* device, cpu_hardware_id_t cpu,
+                         size_t* out) {
   const size_t entry_size = 2 * sizeof(uint32_t);
   uint32_t phandle;
   const void* data;
@@ -121,7 +121,7 @@ static bool find_context(const struct device_tree_device* device,
 }
 
 // Returns NULL on success or the reason for failure.
-static const char* start(const struct device_tree_device* device,
+static const char* start(const struct fdt_device* device,
                          cpu_hardware_id_t boot_cpu) {
   uint32_t line_count;
   if (fdt_property_u32(device->dtb, &device->node, "riscv,ndev", &line_count) !=
@@ -163,8 +163,7 @@ static const char* start(const struct device_tree_device* device,
   return NULL;
 }
 
-static void probe(const struct device_tree_device* device,
-                  cpu_hardware_id_t boot_cpu) {
+static void probe(const struct fdt_device* device, cpu_hardware_id_t boot_cpu) {
   const char* problem = start(device, boot_cpu);
   if (problem != NULL) {
     console_log(_CONSOLE_LOG_SUBJECT, "Ignoring PLIC at 0x%zx: %s.\n",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create a disk image for initd's block device test, or check it afterwards.
+"""Create a disk image for systemtest's block device test, or check it afterwards.
 
 Usage: test_disk.py create|check|check-unchanged IMAGE
 """

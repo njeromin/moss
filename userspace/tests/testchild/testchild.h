@@ -1,6 +1,6 @@
 #pragma once
 
-// How initd's process test controls the program which it starts and destroys.
+// How systemtest controls the program which it starts and destroys.
 
 #define TESTCHILD_SLOT_CONTROL 10
 

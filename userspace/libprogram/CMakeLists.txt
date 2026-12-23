@@ -1,4 +1,5 @@
 add_library(libprogram STATIC
+    src/console.c
     src/program.c
 )
 

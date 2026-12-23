@@ -1,172 +1,153 @@
 #include <log.h>
 #include <memory_range.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <syscall.h>
 #include <common/cpio.h>
-#include <common/fdt.h>
-#include <common/fdt_pci.h>
 #include <blk/client.h>
-#include <pci/devices.h>
+#include <fsd/client.h>
+#include <program/console.h>
 #include <program/program.h>
-#include "affinity_test.h"
-#include "blk_test.h"
-#include "dma_test.h"
-#include "filesystem.h"
-#include "ipc_test.h"
-#include "irq_test.h"
-#include "limits_test.h"
-#include "malloc_test.h"
-#include "memory_test.h"
-#include "process_test.h"
-#include "program_test.h"
-#include "self_test.h"
+#include <services/filesystem.h>
+#include <services/pci.h>
+#include <services/serial.h>
 
-// Enough for one driver. Others count towards it as well.
-#define PCID_MEMORY_RESERVED (1024 * 1024)
-#define PCID_MEMORY_LIMIT (64 * 1024 * 1024)
+// Enough to say what is wrong when other programs use up the memory.
+#define SHELL_MEMORY_RESERVED (4 * 1024 * 1024)
+#define RESTART_DELAY_NS 1000000000ULL
 
-struct initramfs {
-  const void* data;
-  size_t size;
-};
+static const void* initramfs;
+static size_t initramfs_size;
 
-// Give pcid the lines which PCI devices can use, and no others.
-static int grant_pci_lines(const struct program* pcid, const void* dtb) {
-  struct fdt_node bridge;
-  uint32_t first;
-  uint32_t count;
-  uint32_t lines;
-  if (fdt_find_compatible(dtb, "pci-host-ecam-generic", &bridge) != 0 ||
-      fdt_pci_interrupt_range(dtb, &bridge, &first, &count) != 0) {
-    return SYS_OK;
+// Root directory of the first filesystem, if there is one.
+static uint32_t root = CAP_SLOT_NULL;
+
+static bool find_program(const char* name, struct cpio_file* file) {
+  if (cpio_find(initramfs, initramfs_size, name, file) != 0) {
+    log_line("initd: cannot find %s", name);
+    return false;
   }
-  int err = sys_irq_range_slice(CAP_SLOT_IRQ_LINES, first, count, CAP_SLOT_ANY,
-                                &lines);
-  if (err == SYS_ERR_INVALID_CAP) {
-    return SYS_OK;  // The kernel has no controller.
-  }
-  if (err == SYS_OK) {
-    err = program_grant(pcid, lines, CAP_SLOT_IRQ_LINES);
-    sys_cap_delete(lines);
-  }
-  return err;
+  return true;
 }
 
-static int grant_pcid(const struct program* pcid, const void* dtb,
-                      uint32_t devices) {
-  const uint32_t slots[] = {CAP_SLOT_PCI_CONFIG, CAP_SLOT_PCI_MEMORY,
-                            CAP_SLOT_PCI_BRIDGE, CAP_SLOT_DEVICE_TREE,
-                            CAP_SLOT_INITRAMFS};
-  for (size_t i = 0; i < sizeof(slots) / sizeof(slots[0]); ++i) {
-    int err = program_grant(pcid, slots[i], slots[i]);
-    if (err != SYS_OK) {
-      return err;
-    }
-  }
-  int err = program_grant(pcid, devices, PCID_SLOT_DEVICES);
-  return err == SYS_OK ? grant_pci_lines(pcid, dtb) : err;
-}
-
-static int start_pcid(const struct cpio_file* file, const void* dtb,
-                      uint32_t devices) {
-  struct program pcid;
-  int err = program_load(file->data, file->size, PCID_MEMORY_RESERVED,
-                         PCID_MEMORY_LIMIT, &pcid);
-  if (err != SYS_OK) {
-    return err;
-  }
-  err = grant_pcid(&pcid, dtb, devices);
-  if (err != SYS_OK) {
-    program_destroy(&pcid);
-    return err;
-  }
-  return program_start(&pcid);
-}
-
-static void use_disk(uint32_t channel, const struct cpio_file* ext2d) {
+// Any disk may have a filesystem, which ext2d finds out.
+static void use_disk(uint32_t disk) {
   struct blk_info info;
-  int status = blk_get_info(channel, &info);
+  int status = blk_get_info(disk, &info);
   if (status != BLK_OK) {
     log_line("initd: disk is not available (error -%u)", (unsigned)-status);
-    sys_cap_delete(channel);
+    sys_cap_delete(disk);
     return;
   }
   log_line("initd: disk has %u sectors", (unsigned)info.sectors);
-  bool is_test_disk;
-  int failed_step = blk_test(channel, &info, &is_test_disk);
-  if (failed_step != 0) {
-    log_line("initd: disk test failed at step %u", (unsigned)failed_step);
-  } else if (is_test_disk) {
-    log_line("initd: %s disk test passed with %u-byte blocks",
-             info.read_only ? "read-only" : "writable", info.block_size);
-  }
-  if (failed_step != 0 || is_test_disk) {
-    sys_cap_delete(channel);
+  struct cpio_file ext2d;
+  if (!find_program("ext2d", &ext2d)) {
+    sys_cap_delete(disk);
     return;
   }
-  // Any disk may have a filesystem, which ext2d finds out.
-  filesystem_use(channel, ext2d);
+  uint32_t channel;
+  int err = filesystem_start(disk, &ext2d, &channel);
+  if (err != SYS_OK) {
+    log_line("initd: cannot start ext2d (error -%u)", (unsigned)-err);
+    return;
+  }
+  // This also waits until ext2d is ready, or has given up.
+  struct fsd_attr attr;
+  if (fsd_client_stat(channel, &attr) != FSD_SUCCESS) {
+    fsd_client_close(channel);  // ext2d has said why.
+  } else if (root != CAP_SLOT_NULL) {
+    log_line("initd: not using this filesystem, as there is one already");
+    fsd_client_close(channel);
+  } else {
+    root = channel;
+  }
 }
 
-// Take over the devices which pcid finds, until it has finished.
-static void use_devices(uint32_t devices, const struct cpio_file* ext2d) {
-  for (;;) {
-    sys_object_wait_one(devices, SIGNAL_READABLE | SIGNAL_PEER_CLOSED,
-                        TIMEOUT_FOREVER, NULL);
-    struct pci_device device;
-    uint32_t channel;
-    size_t size;
-    size_t cap_count;
-    if (sys_channel_read(devices, &device, sizeof(device), &size, &channel, 1,
-                         &cap_count) != SYS_OK ||
-        size != sizeof(device) || cap_count != 1) {
-      break;
+static void use_pci(const void* dtb) {
+  struct cpio_file pcid;
+  if (!find_program("pcid", &pcid)) {
+    return;
+  }
+  uint32_t devices;
+  int err = pci_start(dtb, &pcid, &devices);
+  if (err != SYS_OK) {
+    if (err != SYS_ERR_NOT_FOUND) {
+      log_line("initd: cannot start pcid (error -%u)", (unsigned)-err);
     }
+    return;
+  }
+  struct pci_device device;
+  uint32_t channel;
+  while (pci_next_device(devices, &device, &channel)) {
     if (device.kind == PCI_DEVICE_BLOCK) {
-      use_disk(channel, ext2d);
+      use_disk(channel);
     } else {
       sys_cap_delete(channel);
     }
   }
-  sys_cap_delete(devices);
+}
+
+static int start_shell(const struct cpio_file* shell, uint32_t serial,
+                       uint32_t* ended) {
+  static const char* const arguments[] = {"shell"};
+  struct program program;
+  int err = program_load(shell->data, shell->size, SHELL_MEMORY_RESERVED,
+                         MEMORY_UNLIMITED, &program);
+  if (err != SYS_OK) {
+    return err;
+  }
+  // Its own channel, in case it stops while waiting for an answer.
+  uint32_t directory = CAP_SLOT_NULL;
+  if (root != CAP_SLOT_NULL &&
+      fsd_client_open(root, "/", FSD_OPEN_DIRECTORY, &directory, NULL) !=
+          FSD_SUCCESS) {
+    log_line("initd: cannot open the root directory");
+    directory = CAP_SLOT_NULL;
+  }
+  err = program_start_console(&program, serial, directory, arguments, 1, ended);
+  if (directory != CAP_SLOT_NULL) {
+    sys_cap_delete(directory);
+  }
+  return err;
+}
+
+// Keep a shell running for as long as there is a serial port.
+static void use_shell(uint32_t serial) {
+  struct cpio_file shell;
+  if (!find_program("shell", &shell)) {
+    return;
+  }
+  do {
+    uint32_t ended;
+    int err = start_shell(&shell, serial, &ended);
+    if (err != SYS_OK) {
+      log_line("initd: cannot start the shell (error -%u)", (unsigned)-err);
+      return;
+    }
+    sys_object_wait_one(ended, SIGNAL_PEER_CLOSED, TIMEOUT_FOREVER, NULL);
+    sys_cap_delete(ended);
+    log_line("initd: shell has stopped");
+  } while (sys_object_wait_one(serial, SIGNAL_PEER_CLOSED, RESTART_DELAY_NS,
+                               NULL) == SYS_ERR_TIMED_OUT);
+  log_line("initd: serial port driver has stopped");
+}
+
+static void use_serial(const void* dtb) {
+  struct cpio_file driver;
+  if (!find_program("ns16550d", &driver)) {
+    return;
+  }
+  uint32_t serial;
+  int err = serial_start(dtb, &driver, &serial);
+  if (err != SYS_OK) {
+    log_line("initd: cannot use a serial port (error -%u)", (unsigned)-err);
+    return;
+  }
+  use_shell(serial);
 }
 
 int main(void) {
-  int failed_step = self_test();
-  if (failed_step != 0) {
-    log_line("initd: self test failed at step %u", (unsigned)failed_step);
-    return failed_step;
-  }
-  log_line("initd: self test passed");
-  failed_step = memory_test();
-  if (failed_step != 0) {
-    log_line("initd: memory test failed at step %u", (unsigned)failed_step);
-    return failed_step;
-  }
-  log_line("initd: memory test passed");
-  failed_step = ipc_test();
-  if (failed_step != 0) {
-    log_line("initd: IPC test failed at step %u", (unsigned)failed_step);
-    return failed_step;
-  }
-  failed_step = affinity_test();
-  if (failed_step != 0) {
-    log_line("initd: affinity test failed at step %u", (unsigned)failed_step);
-    return failed_step;
-  }
-  log_line("initd: affinity test passed");
-  failed_step = malloc_test();
-  if (failed_step != 0) {
-    log_line("initd: malloc test failed at step %u", (unsigned)failed_step);
-    return failed_step;
-  }
-  log_line("initd: malloc test passed");
-  failed_step = dma_test();
-  if (failed_step != 0) {
-    log_line("initd: DMA test failed at step %u", (unsigned)failed_step);
-    return failed_step;
-  }
-
   const void* dtb;
   size_t dtb_size;
   int err = memory_range_map(CAP_SLOT_DEVICE_TREE, &dtb, &dtb_size);
@@ -174,70 +155,12 @@ int main(void) {
     log_line("initd: cannot map device tree (error -%u)", (unsigned)-err);
     return 1;
   }
-  failed_step = irq_test(dtb);
-  if (failed_step != 0) {
-    log_line("initd: interrupt test failed at step %u", (unsigned)failed_step);
-    return failed_step;
-  }
-
-  struct initramfs initramfs;
-  err = memory_range_map(CAP_SLOT_INITRAMFS, &initramfs.data, &initramfs.size);
+  err = memory_range_map(CAP_SLOT_INITRAMFS, &initramfs, &initramfs_size);
   if (err != SYS_OK) {
     log_line("initd: cannot map initramfs (error -%u)", (unsigned)-err);
     return 1;
   }
-
-  struct cpio_file pcid;
-  if (cpio_find(initramfs.data, initramfs.size, "pcid", &pcid) != 0) {
-    log_line("initd: cannot find pcid");
-    return 1;
-  }
-  struct cpio_file ext2d;
-  if (cpio_find(initramfs.data, initramfs.size, "ext2d", &ext2d) != 0) {
-    log_line("initd: cannot find ext2d");
-    return 1;
-  }
-  failed_step = program_test(pcid.data, pcid.size);
-  if (failed_step != 0) {
-    log_line("initd: program test failed at step %u", (unsigned)failed_step);
-    return failed_step;
-  }
-  log_line("initd: program test passed");
-  struct cpio_file testchild;
-  if (cpio_find(initramfs.data, initramfs.size, "testchild", &testchild) != 0) {
-    log_line("initd: cannot find testchild");
-    return 1;
-  }
-  failed_step = limits_test(testchild.data, testchild.size);
-  if (failed_step != 0) {
-    log_line("initd: limits test failed at step %u", (unsigned)failed_step);
-    return failed_step;
-  }
-  log_line("initd: limits test passed");
-  failed_step = process_test(testchild.data, testchild.size);
-  if (failed_step != 0) {
-    log_line("initd: process test failed at step %u", (unsigned)failed_step);
-    return failed_step;
-  }
-  log_line("initd: process test passed");
-
-  // Machines without PCI have no configuration space capability.
-  if (sys_memory_range_info(CAP_SLOT_PCI_CONFIG, MEMORY_RANGE_SIZE, NULL) ==
-      SYS_OK) {
-    uint32_t devices;
-    uint32_t pcid_end;
-    err =
-        sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, &devices, &pcid_end);
-    if (err == SYS_OK) {
-      err = start_pcid(&pcid, dtb, pcid_end);
-      // Only pcid keeps it, to show when it has finished.
-      sys_cap_delete(pcid_end);
-    }
-    if (err != SYS_OK) {
-      log_line("initd: cannot start pcid (error -%u)", (unsigned)-err);
-      return 1;
-    }
-    use_devices(devices, &ext2d);
-  }
+  use_pci(dtb);
+  use_serial(dtb);
   return 0;
 }

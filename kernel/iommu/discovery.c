@@ -14,7 +14,7 @@ static const struct iommu_fdt_driver* const drivers[] = {
     NULL,
 };
 
-static void probe(const struct device_tree_device* device, void* context) {
+static void probe(const struct fdt_device* device, void* context) {
   const struct iommu_fdt_driver* driver = context;
   // Devices refer to their IOMMU by phandle.
   uint32_t phandle;

@@ -28,8 +28,7 @@ struct irq_fdt_driver {
   const char* compatible;
   // Start the controller with every line masked and delivered to the boot CPU,
   // which is the caller, and register it. On failure, log the reason.
-  void (*probe)(const struct device_tree_device* device,
-                cpu_hardware_id_t boot_cpu);
+  void (*probe)(const struct fdt_device* device, cpu_hardware_id_t boot_cpu);
 };
 
 // Only one controller is supported. Returns false if memory runs out.

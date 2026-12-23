@@ -2,7 +2,7 @@
 """Make ext2 images for testing, using mke2fs and debugfs.
 
 test_image.py create <directory>       make a tree of files and images of it
-test_image.py check <directory> <log>  compare what initd found in each image
+test_image.py check <directory> <log>  compare what systemtest found in each image
 """
 
 import os
@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 MIB = 1024 * 1024
-# initd only reads the end of files which are larger than this.
+# systemtest only reads the end of files which are larger than this.
 WHOLE_LIMIT = MIB
 TAIL = 64 * 1024
 
@@ -35,8 +35,8 @@ def make_tree(root: str) -> None:
         with open(path, "wb") as file:
             file.write(content)
 
-    # Tells initd to run its test.
-    write("initd-fs-test/hello.txt", b"Hello from ext2!\n")
+    # Tells systemtest to run its test.
+    write("fs-test/hello.txt", b"Hello from ext2!\n")
     write("empty", b"")
     write("one-byte", b"x")
     # Around the ends of the direct and indirect blocks of each block size.
@@ -133,13 +133,13 @@ def check(directory: str, log: str) -> int:
     with open(log, encoding="utf-8", errors="replace") as file:
         text = file.read()
     expected = expected_lines(os.path.join(directory, "tree"))
-    sections = re.split(r"initd: checking files", text)[1:]
+    sections = re.split(r"systemtest: checking files", text)[1:]
     if len(sections) != len(IMAGES):
         print(f"{len(sections)} filesystems were checked, not {len(IMAGES)}")
         return 1
     for section in sections:
         found = {
-            line for line in re.findall(r"initd: found (/[^\r\n]*)", section)
+            line for line in re.findall(r"systemtest: found (/[^\r\n]*)", section)
             if len(line.encode()) < 200
         }
         # mke2fs adds this one.

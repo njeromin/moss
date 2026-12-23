@@ -84,8 +84,10 @@ void syscall_handler(size_t syscall_num,
 
     case SYSCALL_EXIT:
       {
-        console_log(_CONSOLE_LOG_SUBJECT, "Process exited with status %d.\n",
-                    (int)args[0]);
+        if ((int)args[0] != 0) {
+          console_log(_CONSOLE_LOG_SUBJECT, "Process exited with status %d.\n",
+                      (int)args[0]);
+        }
         sched_exit((int)args[0]);
         break;
       }
@@ -172,6 +174,35 @@ void syscall_handler(size_t syscall_num,
         if (ret1 != NULL) {
           *ret1 = (trap_register_t)assigned_slot;
         }
+        break;
+      }
+
+    case SYSCALL_DEVICE_RANGE_CREATE:
+      {
+        struct capability cap;
+        int result = cnode == NULL ? SYS_ERR_INVALID_ARG
+                                   : cap_table_lookup(cnode, (cap_ptr_t)args[0],
+                                                      CAP_TYPE_DEVICE_MEMORY,
+                                                      CAP_RIGHT_READ, &cap);
+        struct memory_range range = {.phys = (phys_addr_t)args[1],
+                                     .size = (size_t)args[2]};
+        if (result == SYS_OK &&
+            (range.phys >= DIRECT_MAP_PHYS_LIMIT ||
+             range.size > DIRECT_MAP_PHYS_LIMIT - range.phys ||
+             !memory_range_is_device(range))) {
+          result = SYS_ERR_INVALID_ARG;
+        }
+        if (result == SYS_OK && vmm_is_kernel_device(range.phys, range.size)) {
+          result = SYS_ERR_BUSY;
+        }
+        cap_ptr_t assigned_slot = 0;
+        if (result == SYS_OK) {
+          cap = memory_range_to_cap(range, cap.rights);
+          result =
+              cap_table_insert(cnode, (cap_ptr_t)args[3], &cap, &assigned_slot);
+        }
+        *ret0 = (trap_register_t)result;
+        *ret1 = (trap_register_t)assigned_slot;
         break;
       }
 

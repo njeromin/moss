@@ -4,7 +4,7 @@
 #include <syscall.h>
 #include <vm.h>
 
-// Free address in initd.
+// Free address in this process.
 #define DATA_FRAMES 512
 #define DATA_SIZE (DATA_FRAMES * FRAME_SIZE)
 #define SECTOR_WORDS (BLK_SECTOR_SIZE / sizeof(uint32_t))

@@ -152,6 +152,19 @@ static inline int sys_memory_range_slice(uint32_t range_slot, size_t offset,
   return (int)res;
 }
 
+static inline int sys_device_range_create(uint32_t devices_slot,
+                                          uint64_t address, size_t size,
+                                          uint32_t out_slot,
+                                          uint32_t* assigned_slot) {
+  long r1 = 0;
+  long res = _syscall4(SYSCALL_DEVICE_RANGE_CREATE, (long)devices_slot,
+                       (long)address, (long)size, (long)out_slot, &r1);
+  if (res == SYS_OK && assigned_slot != NULL) {
+    *assigned_slot = (uint32_t)r1;
+  }
+  return (int)res;
+}
+
 static inline int sys_frame_alloc(size_t count, uint32_t out_slot,
                                   uint32_t* assigned_slot) {
   long r1 = 0;

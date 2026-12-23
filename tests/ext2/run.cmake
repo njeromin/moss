@@ -1,4 +1,4 @@
-# Boot with ext2 disks, and check that initd reads the same files from them as they
+# Boot with ext2 disks, and check that systemtest reads the same files from them as they
 # were made from. The kernel does not shut down, so QEMU is stopped by the timeout.
 # Needs mke2fs, debugfs and e2fsck. Run after building with:
 #   cmake -DBUILD_DIR=build/riscv64-debug -P tests/ext2/run.cmake
@@ -21,7 +21,7 @@ test_image(create "${images}")
 
 # Boot with the named images. Devices whose slots are four apart share an interrupt
 # line, which only one driver can have, so there are at most four.
-function(boot cpu_count log)
+function(boot initramfs cpu_count log)
     set(devices)
     set(slot 3)
     foreach(name IN LISTS ARGN)
@@ -38,7 +38,7 @@ function(boot cpu_count log)
         COMMAND "${QEMU}" -machine virt,iommu-sys=on ${devices}
             -cpu rv64,ssdbltrp=true,smdbltrp=true,zicfilp=true
             -m 1G -smp ${cpu_count} -bios default -kernel "${BUILD_DIR}/kernel.elf"
-            -initrd "${BUILD_DIR}/initramfs.cpio" -nographic
+            -initrd "${BUILD_DIR}/${initramfs}.cpio" -nographic
         OUTPUT_FILE "${log}" ERROR_FILE "${log}.errors"
         TIMEOUT 10)
 endfunction()
@@ -54,14 +54,21 @@ endfunction()
 
 foreach(cpu_count IN ITEMS 1 2)
     set(log "${images}/boot-${cpu_count}.log")
-    boot(${cpu_count} "${log}" 1k 2k 4k)
-    expect("${log}" "initd: filesystem test passed" 3)
+    boot(initramfs-test ${cpu_count} "${log}" 1k 2k 4k)
+    expect("${log}" "systemtest: filesystem test passed" 3)
     test_image(check "${images}" "${log}")
 endforeach()
 
 set(log "${images}/boot-unsupported.log")
-boot(2 "${log}" ext4 blank 1k)
+boot(initramfs-test 2 "${log}" ext4 blank 1k)
 expect("${log}" "ext2d: filesystem uses unsupported features" 1)
 expect("${log}" "ext2d: disk has no ext2 filesystem" 1)
-expect("${log}" "initd: filesystem test passed" 1)
+expect("${log}" "systemtest: filesystem test passed" 1)
+
+# The real initd gives the first filesystem to the shell.
+set(log "${images}/boot-initd.log")
+boot(initramfs 2 "${log}" 1k blank)
+expect("${log}" "ext2d: disk has no ext2 filesystem" 1)
+expect("${log}" "Type help for a list of commands" 1)
+expect("${log}" "crashed" 0)
 message(STATUS "ext2 test passed")

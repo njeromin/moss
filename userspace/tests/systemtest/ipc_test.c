@@ -1,6 +1,5 @@
 #include "ipc_test.h"
 
-#include <log.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <syscall.h>
@@ -345,6 +344,5 @@ int ipc_test(void) {
   if (!wait_memory_used(used_before)) {
     return 99;
   }
-  log_line("initd: IPC test passed");
   return 0;
 }

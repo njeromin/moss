@@ -14,7 +14,7 @@
 
 #define MIB ((size_t)1024 * 1024)
 
-// Free addresses in initd.
+// Free addresses in this process.
 #define REUSE_FRAMES 16
 
 // Registers of iommu-testdev.
@@ -319,7 +319,7 @@ static int test_device(void) {
   int result = test_device_accesses();
   test_device_close(&device);
   if (result == 0) {
-    log_line("initd: DMA device test passed");
+    log_line("systemtest: DMA device test passed");
   }
   return result;
 }
@@ -367,7 +367,7 @@ int dma_test(void) {
     return 0;  // No PCI.
   }
   if (err == SYS_ERR_UNSUPPORTED) {
-    log_line("initd: DMA test skipped, as devices are not isolated");
+    log_line("systemtest: DMA test skipped, as devices are not isolated");
     return 0;
   }
   if (err != SYS_OK) {
@@ -383,6 +383,6 @@ int dma_test(void) {
       return failed_step;
     }
   }
-  log_line("initd: DMA lifetime test passed");
+  log_line("systemtest: DMA lifetime test passed");
   return test_device();
 }
