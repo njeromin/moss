@@ -9,16 +9,20 @@ enum vmm_status {
   VMM_ERROR = -1,
 };
 
+struct memory_budget;
+
 struct vmm_space {
   phys_addr_t root_phys;
   size_t tag;
+  struct memory_budget* budget;  // Pays for page tables. NULL for the kernel.
 };
 
 enum vmm_status vmm_init(void);
 
 struct vmm_space* vmm_get_kernel_space(void);
 
-// Create a new address space (allocates root page table and copies shared kernel mappings)
+// Create a new address space (allocates root page table and copies shared kernel mappings).
+// The caller must have set its budget.
 enum vmm_status vmm_create_space(struct vmm_space* space);
 
 // Caller must first switch every hart away and stop all users of this space.
@@ -30,6 +34,11 @@ void vmm_switch_space(const struct vmm_space* space);
 
 enum vmm_status vmm_map(struct vmm_space* space, virt_addr_t virt,
                         phys_addr_t phys, size_t size, uint8_t flags);
+
+// Map separate pages next to each other. Maps nothing on failure.
+enum vmm_status vmm_map_pages(struct vmm_space* space, virt_addr_t virt,
+                              const phys_addr_t* pages, size_t count,
+                              uint8_t flags);
 
 // Map device registers into the kernel at their direct-map address, returning
 // NULL on failure. The range must not contain RAM. Mapping a range again returns

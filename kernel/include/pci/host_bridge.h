@@ -40,4 +40,5 @@ pci_find_host_bridge(const struct device_discovery_info* discovery);
 enum dma_result pci_create_dma_ctx(const struct pci_host_bridge* bridge,
                                    uint16_t requester_id,
                                    dma_addr_t address_mask,
+                                   struct memory_budget* budget,
                                    struct dma_ctx** out);

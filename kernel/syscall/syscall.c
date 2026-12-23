@@ -4,14 +4,17 @@
 #include <stdint.h>
 #include <arch/memory/layout.h>
 #include <arch/memory/paging.h>
+#include <arch/smp.h>
 #include <asm/paging_info.h>
 #include <asm/trap_layout.h>
 #include <common/memory.h>
 #include <common/syscall.h>
 #include <core/console.h>
+#include <memory/budget.h>
 #include <memory/frame.h>
 #include <memory/memory_range.h>
 #include <memory/pmm.h>
+#include <memory/user_copy.h>
 #include <memory/user_space.h>
 #include <memory/vmm.h>
 #include <dma/dma.h>
@@ -24,39 +27,12 @@
 #include <proc/process.h>
 #include <proc/task.h>
 #include <sched/sched.h>
+#include <smp/smp.h>
 
 #define _CONSOLE_LOG_SUBJECT "syscall"
 
 _Static_assert(FRAME_SIZE == PMM_FRAME_SIZE && FRAME_SIZE == PAGE_SIZE,
                "Userspace and the kernel must agree on the frame size");
-
-// Copy user memory without trusting the address. Fails on unmapped pages.
-static bool copy_from_user(struct process* proc, void* out, virt_addr_t user,
-                           size_t size) {
-  if (user < PAGE_SIZE || user >= USER_STACK_TOP ||
-      size > USER_STACK_TOP - user) {
-    return false;
-  }
-  // Keep other threads from unmapping and freeing the memory meanwhile.
-  bool irq = spin_lock_irqsave(&proc->memory_space.lock);
-  size_t done = 0;
-  while (done < size) {
-    phys_addr_t phys;
-    if (vmm_translate(&proc->memory_space.vmm, user + done, &phys) != VMM_OK ||
-        !memory_range_is_ram(phys)) {
-      break;
-    }
-    size_t chunk = PAGE_SIZE - ((user + done) & PAGE_MASK);
-    if (chunk > size - done) {
-      chunk = size - done;
-    }
-    memory_copy((uint8_t*)out + done, (const void*)arch_phys_to_virt(phys),
-                chunk);
-    done += chunk;
-  }
-  spin_unlock_irqrestore(&proc->memory_space.lock, irq);
-  return done == size;
-}
 
 static int from_dma_result(enum dma_result result) {
   switch (result) {
@@ -114,12 +90,25 @@ void syscall_handler(size_t syscall_num,
         break;
       }
 
+    case SYSCALL_CPU_INFO:
+      {
+        if (args[0] == CPU_INFO_COUNT) {
+          *ret1 = (trap_register_t)smp_cpu_count();
+        } else if (args[0] == CPU_INFO_CURRENT) {
+          *ret1 = (trap_register_t)arch_cpu_logical_id();
+        } else {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+        }
+        break;
+      }
+
     case SYSCALL_DEBUG_LOG:
       {
         size_t length = (size_t)args[1];
         char text[DEBUG_LOG_MAX_BYTES + 1];
         if (caller_proc == NULL || length > DEBUG_LOG_MAX_BYTES ||
-            !copy_from_user(caller_proc, text, (virt_addr_t)args[0], length)) {
+            !copy_from_user(&caller_proc->memory_space, text,
+                            (virt_addr_t)args[0], length)) {
           *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
           break;
         }
@@ -201,7 +190,7 @@ void syscall_handler(size_t syscall_num,
           break;
         }
 
-        struct frame_object* frame = frame_create(count);
+        struct frame_object* frame = frame_create(caller_proc->budget, count);
         if (frame == NULL) {
           *ret0 = (trap_register_t)SYS_ERR_NO_MEM;
           break;
@@ -300,8 +289,9 @@ void syscall_handler(size_t syscall_num,
           struct frame_view view;
           if (frame_view_slice(frame_view_from_cap(&cap_frame), (size_t)args[2],
                                (size_t)args[3], &view)) {
-            result = from_dma_result(
-                dma_frame_map(cap_context.object, view, direction, &mapping));
+            result = from_dma_result(dma_frame_map(caller_proc->budget,
+                                                   cap_context.object, view,
+                                                   direction, &mapping));
           } else {
             result = SYS_ERR_INVALID_ARG;
           }
@@ -367,10 +357,20 @@ void syscall_handler(size_t syscall_num,
           break;
         }
 
+        struct capability cap_payer;
+        result = cap_table_acquire(cnode, (cap_ptr_t)args[3], CAP_TYPE_VSPACE,
+                                   CAP_RIGHT_WRITE, &cap_payer);
+        if (result != SYS_OK) {
+          *ret0 = (trap_register_t)result;
+          break;
+        }
+
         struct dma_ctx* ctx;
-        result = from_dma_result(
-            pci_create_dma_ctx(cap_bridge.object, (uint16_t)requester_id,
-                               UINT64_MAX >> (64 - address_bits), &ctx));
+        result = from_dma_result(pci_create_dma_ctx(
+            cap_bridge.object, (uint16_t)requester_id,
+            UINT64_MAX >> (64 - address_bits),
+            ((struct process*)cap_payer.object)->budget, &ctx));
+        cap_release(&cap_payer);
         if (result != SYS_OK) {
           *ret0 = (trap_register_t)result;
           break;
@@ -383,7 +383,7 @@ void syscall_handler(size_t syscall_num,
         };
         cap_ptr_t assigned_slot = 0;
         result =
-            cap_table_insert(cnode, (cap_ptr_t)args[3], &cap, &assigned_slot);
+            cap_table_insert(cnode, (cap_ptr_t)args[4], &cap, &assigned_slot);
         if (result != SYS_OK) {
           cap_release(&cap);
         }
@@ -401,8 +401,17 @@ void syscall_handler(size_t syscall_num,
           break;
         }
 
-        cap_ptr_t out_slot = (cap_ptr_t)args[0];
-        struct process* child_proc = process_create();
+        size_t reserved = (size_t)args[0];
+        size_t limit = (size_t)args[1];
+        cap_ptr_t out_slot = (cap_ptr_t)args[2];
+        if (reserved > limit) {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+          break;
+        }
+        struct memory_budget* budget =
+            memory_budget_create(caller_proc->budget, reserved, limit);
+        struct process* child_proc =
+            budget != NULL ? process_create(budget) : NULL;
         if (child_proc == NULL) {
           *ret0 = (trap_register_t)SYS_ERR_NO_MEM;
           break;
@@ -419,7 +428,7 @@ void syscall_handler(size_t syscall_num,
         int ins_res =
             cap_table_insert(cnode, out_slot, &cap_vspace, &assigned_slot);
         if (ins_res != SYS_OK) {
-          process_destroy(child_proc);
+          process_release(child_proc);
           *ret0 = (trap_register_t)ins_res;
           break;
         }
@@ -427,6 +436,33 @@ void syscall_handler(size_t syscall_num,
         *ret0 = (trap_register_t)SYS_OK;
         if (ret1 != NULL) {
           *ret1 = (trap_register_t)assigned_slot;
+        }
+        break;
+      }
+
+    case SYSCALL_VSPACE_INFO:
+      {
+        struct capability cap;
+        int result =
+            cnode == NULL
+                ? SYS_ERR_INVALID_ARG
+                : cap_table_acquire(cnode, (cap_ptr_t)args[0], CAP_TYPE_VSPACE,
+                                    CAP_RIGHT_READ, &cap);
+        if (result != SYS_OK) {
+          *ret0 = (trap_register_t)result;
+          break;
+        }
+        struct memory_budget_info info =
+            memory_budget_get(((struct process*)cap.object)->budget);
+        cap_release(&cap);
+        if (args[1] == VSPACE_MEMORY_USED) {
+          *ret1 = (trap_register_t)info.used;
+        } else if (args[1] == VSPACE_MEMORY_RESERVED) {
+          *ret1 = (trap_register_t)info.reserved;
+        } else if (args[1] == VSPACE_MEMORY_LIMIT) {
+          *ret1 = (trap_register_t)info.limit;
+        } else {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
         }
         break;
       }
@@ -440,23 +476,20 @@ void syscall_handler(size_t syscall_num,
 
         cap_ptr_t vspace_slot = (cap_ptr_t)args[0];
         struct capability cap_vspace;
-        int lookup_res = cap_table_lookup(cnode, vspace_slot, CAP_TYPE_VSPACE,
-                                          CAP_RIGHT_WRITE, &cap_vspace);
-        if (lookup_res != SYS_OK) {
-          *ret0 = (trap_register_t)lookup_res;
-          break;
+        int result = cap_table_lookup(cnode, vspace_slot, CAP_TYPE_VSPACE,
+                                      CAP_RIGHT_WRITE, &cap_vspace);
+        if (result == SYS_OK && cap_vspace.object == caller_proc) {
+          result = SYS_ERR_INVALID_ARG;
         }
-
-        struct process* target_proc = (struct process*)cap_vspace.object;
-        if (target_proc == caller_proc) {
-          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
-          break;
+        if (result == SYS_OK) {
+          result = cap_table_take(cnode, vspace_slot, CAP_TYPE_VSPACE,
+                                  CAP_RIGHT_WRITE, &cap_vspace);
         }
-
-        cap_table_delete(cnode, vspace_slot);
-        process_destroy(target_proc);
-
-        *ret0 = (trap_register_t)SYS_OK;
+        if (result == SYS_OK) {
+          process_kill(cap_vspace.object);
+          cap_release(&cap_vspace);
+        }
+        *ret0 = (trap_register_t)result;
         break;
       }
 
@@ -475,8 +508,8 @@ void syscall_handler(size_t syscall_num,
         uint32_t perms = (uint32_t)args[5];
 
         struct capability cap_vspace;
-        int vspace_res = cap_table_lookup(cnode, vspace_slot, CAP_TYPE_VSPACE,
-                                          CAP_RIGHT_WRITE, &cap_vspace);
+        int vspace_res = cap_table_acquire(cnode, vspace_slot, CAP_TYPE_VSPACE,
+                                           CAP_RIGHT_WRITE, &cap_vspace);
         if (vspace_res != SYS_OK) {
           *ret0 = (trap_register_t)vspace_res;
           break;
@@ -494,6 +527,7 @@ void syscall_handler(size_t syscall_num,
           flags |= PAGE_EXEC;
         }
         if (!(flags & (PAGE_READ | PAGE_EXEC))) {
+          cap_release(&cap_vspace);
           *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
           break;
         }
@@ -503,6 +537,7 @@ void syscall_handler(size_t syscall_num,
         int result = cap_table_acquire(cnode, frame_slot, CAP_TYPE_NONE,
                                        CAP_RIGHT_READ, &cap);
         if (result != SYS_OK) {
+          cap_release(&cap_vspace);
           *ret0 = (trap_register_t)result;
           break;
         }
@@ -554,6 +589,7 @@ void syscall_handler(size_t syscall_num,
                                         map_size, flags, &vaddr);
         }
         cap_release(&cap);
+        cap_release(&cap_vspace);
         *ret0 = (trap_register_t)result;
         if (result == SYS_OK) {
           *ret1 = (trap_register_t)vaddr;
@@ -580,8 +616,8 @@ void syscall_handler(size_t syscall_num,
         }
 
         struct capability cap_vspace;
-        int vspace_res = cap_table_lookup(cnode, vspace_slot, CAP_TYPE_VSPACE,
-                                          CAP_RIGHT_WRITE, &cap_vspace);
+        int vspace_res = cap_table_acquire(cnode, vspace_slot, CAP_TYPE_VSPACE,
+                                           CAP_RIGHT_WRITE, &cap_vspace);
         if (vspace_res != SYS_OK) {
           *ret0 = (trap_register_t)vspace_res;
           break;
@@ -590,6 +626,7 @@ void syscall_handler(size_t syscall_num,
 
         *ret0 = (trap_register_t)user_space_unmap(&target_proc->memory_space,
                                                   vaddr, size);
+        cap_release(&cap_vspace);
         break;
       }
 
@@ -611,8 +648,8 @@ void syscall_handler(size_t syscall_num,
         }
 
         struct capability cap_vspace;
-        int vspace_res = cap_table_lookup(cnode, vspace_slot, CAP_TYPE_VSPACE,
-                                          CAP_RIGHT_WRITE, &cap_vspace);
+        int vspace_res = cap_table_acquire(cnode, vspace_slot, CAP_TYPE_VSPACE,
+                                           CAP_RIGHT_WRITE, &cap_vspace);
         if (vspace_res != SYS_OK) {
           *ret0 = (trap_register_t)vspace_res;
           break;
@@ -620,6 +657,7 @@ void syscall_handler(size_t syscall_num,
         struct process* target_proc = (struct process*)cap_vspace.object;
 
         struct task* task = task_create(target_proc, entry_point, arg0);
+        cap_release(&cap_vspace);
         if (task == NULL) {
           *ret0 = (trap_register_t)SYS_ERR_NO_MEM;
           break;
@@ -637,7 +675,7 @@ void syscall_handler(size_t syscall_num,
         int ins_res =
             cap_table_insert(cnode, out_slot, &cap_task, &assigned_slot);
         if (ins_res != SYS_OK) {
-          task_destroy(task);
+          task_release(task);
           *ret0 = (trap_register_t)ins_res;
           break;
         }
@@ -662,37 +700,26 @@ void syscall_handler(size_t syscall_num,
         uintptr_t a0 = (uintptr_t)args[3];
 
         struct capability cap_task;
-        int lookup_res = cap_table_lookup(cnode, task_slot, CAP_TYPE_TASK,
-                                          CAP_RIGHT_WRITE, &cap_task);
+        int lookup_res = cap_table_acquire(cnode, task_slot, CAP_TYPE_TASK,
+                                           CAP_RIGHT_WRITE, &cap_task);
         if (lookup_res != SYS_OK) {
           *ret0 = (trap_register_t)lookup_res;
           break;
         }
         struct task* target_task = (struct task*)cap_task.object;
 
-        if (target_task->trap_frame == NULL) {
+        if (pc >= USER_STACK_TOP || sp >= USER_STACK_TOP) {
           *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
-          break;
-        }
-
-        if (pc != 0) {
-          if (pc >= USER_STACK_TOP) {
-            *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
-            break;
+        } else {
+          if (pc != 0) {
+            target_task->trap_frame->sepc = pc;
           }
-          target_task->trap_frame->sepc = pc;
-        }
-
-        if (sp != 0) {
-          if (sp >= USER_STACK_TOP) {
-            *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
-            break;
+          if (sp != 0) {
+            target_task->trap_frame->sp = sp;
           }
-          target_task->trap_frame->sp = sp;
+          target_task->trap_frame->a0 = a0;
         }
-
-        target_task->trap_frame->a0 = a0;
-        *ret0 = (trap_register_t)SYS_OK;
+        cap_release(&cap_task);
         break;
       }
 
@@ -707,28 +734,53 @@ void syscall_handler(size_t syscall_num,
         uint8_t priority = (uint8_t)args[1];
 
         struct capability cap_task;
-        int lookup_res = cap_table_lookup(cnode, task_slot, CAP_TYPE_TASK,
-                                          CAP_RIGHT_WRITE, &cap_task);
+        int lookup_res = cap_table_acquire(cnode, task_slot, CAP_TYPE_TASK,
+                                           CAP_RIGHT_WRITE, &cap_task);
         if (lookup_res != SYS_OK) {
           *ret0 = (trap_register_t)lookup_res;
           break;
         }
-        struct task* target_task = (struct task*)cap_task.object;
+        if (!task_start(cap_task.object, priority)) {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+        }
+        cap_release(&cap_task);
+        break;
+      }
 
-        // Scheduling a task twice would run it on two CPUs at once.
-        enum task_state expected = TASK_STATE_NEW;
-        if (!__atomic_compare_exchange_n(&target_task->state, &expected,
-                                         TASK_STATE_READY, false,
-                                         __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+    case SYSCALL_TASK_SET_AFFINITY:
+      {
+        struct cpu_set set;
+        if (cnode == NULL) {
           *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
           break;
         }
-        if (priority > 0) {
-          target_task->priority = priority;
+        if (args[1] == 0) {
+          memory_set(&set, 0xff, sizeof(set));
+        } else if (!copy_from_user(&caller_proc->memory_space, &set,
+                                   (virt_addr_t)args[1], sizeof(set))) {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+          break;
+        }
+        bool any = false;
+        for (size_t cpu = 0; cpu < smp_cpu_count() && !any; ++cpu) {
+          any = cpu_set_contains(&set, cpu);
+        }
+        if (!any) {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+          break;
         }
 
-        sched_schedule(target_task);
-        *ret0 = (trap_register_t)SYS_OK;
+        struct capability cap_task;
+        int lookup_res =
+            cap_table_acquire(cnode, (cap_ptr_t)args[0], CAP_TYPE_TASK,
+                              CAP_RIGHT_WRITE, &cap_task);
+        if (lookup_res != SYS_OK) {
+          *ret0 = (trap_register_t)lookup_res;
+          break;
+        }
+        sched_set_affinity(cap_task.object, &set);
+        cap_release(&cap_task);
+        sched_leave_cpu();
         break;
       }
 
@@ -741,21 +793,21 @@ void syscall_handler(size_t syscall_num,
 
         cap_ptr_t task_slot = (cap_ptr_t)args[0];
         struct capability cap_task;
-        int lookup_res = cap_table_lookup(cnode, task_slot, CAP_TYPE_TASK,
-                                          CAP_RIGHT_WRITE, &cap_task);
+        int lookup_res = cap_table_acquire(cnode, task_slot, CAP_TYPE_TASK,
+                                           CAP_RIGHT_WRITE, &cap_task);
         if (lookup_res != SYS_OK) {
           *ret0 = (trap_register_t)lookup_res;
           break;
         }
         struct task* target_task = (struct task*)cap_task.object;
 
-        if (target_task == current) {
-          sched_preempt();
-        } else {
+        if (target_task != current) {
           target_task->state = TASK_STATE_DEAD;
         }
-
-        *ret0 = (trap_register_t)SYS_OK;
+        cap_release(&cap_task);
+        if (target_task == current) {
+          sched_preempt();
+        }
         break;
       }
 
@@ -771,7 +823,7 @@ void syscall_handler(size_t syscall_num,
 
         struct channel_endpoint* ep0 = NULL;
         struct channel_endpoint* ep1 = NULL;
-        int err = channel_create_pair(&ep0, &ep1);
+        int err = channel_create_pair(caller_proc->budget, &ep0, &ep1);
         if (err != SYS_OK) {
           *ret0 = (trap_register_t)err;
           break;
@@ -834,26 +886,14 @@ void syscall_handler(size_t syscall_num,
         virt_addr_t user_caps = (virt_addr_t)args[3];
         size_t num_caps = (size_t)args[4];
 
-        if (data_len > CHANNEL_MAX_MESSAGE_BYTES ||
-            num_caps > CHANNEL_MAX_MESSAGE_CAPS) {
+        // Read the slot numbers once, so that they cannot change after they are
+        // checked.
+        cap_ptr_t slots[CHANNEL_MAX_MESSAGE_CAPS];
+        if (num_caps > CHANNEL_MAX_MESSAGE_CAPS ||
+            !copy_from_user(&caller_proc->memory_space, slots, user_caps,
+                            num_caps * sizeof(slots[0]))) {
           *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
           break;
-        }
-
-        if (data_len > 0) {
-          if (user_data >= USER_STACK_TOP ||
-              user_data + data_len > USER_STACK_TOP) {
-            *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
-            break;
-          }
-        }
-
-        if (num_caps > 0) {
-          if (user_caps >= USER_STACK_TOP ||
-              user_caps + num_caps * sizeof(cap_ptr_t) > USER_STACK_TOP) {
-            *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
-            break;
-          }
         }
 
         struct capability cap_channel;
@@ -865,16 +905,11 @@ void syscall_handler(size_t syscall_num,
           break;
         }
 
-        // Take each capability out of its slot, reading the slot numbers once, so
-        // that none can be sent twice.
+        // Take each capability out of its slot, so that none can be sent twice.
         struct capability transferred[CHANNEL_MAX_MESSAGE_CAPS];
-        cap_ptr_t slots[CHANNEL_MAX_MESSAGE_CAPS];
-        const volatile cap_ptr_t* user_slots =
-            (const volatile cap_ptr_t*)user_caps;
         int result = SYS_OK;
         size_t taken = 0;
         while (taken < num_caps) {
-          slots[taken] = user_slots[taken];
           result = cap_table_take(cnode, slots[taken], CAP_TYPE_NONE,
                                   CAP_RIGHT_GRANT, &transferred[taken]);
           if (result != SYS_OK) {
@@ -886,8 +921,8 @@ void syscall_handler(size_t syscall_num,
         if (result == SYS_OK) {
           struct channel_endpoint* ep =
               (struct channel_endpoint*)cap_channel.object;
-          result = channel_write(ep, (const void*)user_data, data_len,
-                                 transferred, num_caps);
+          result = channel_write(ep, &caller_proc->memory_space, user_data,
+                                 data_len, transferred, num_caps);
         }
         if (result != SYS_OK) {
           restore_caps(cnode, slots, transferred, taken);
@@ -910,20 +945,15 @@ void syscall_handler(size_t syscall_num,
         virt_addr_t user_caps_out = (virt_addr_t)args[3];
         size_t max_caps = (size_t)args[4];
 
-        if (max_buf_len > 0) {
-          if (user_buf >= USER_STACK_TOP ||
-              user_buf + max_buf_len > USER_STACK_TOP) {
-            *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
-            break;
-          }
+        if (max_caps > CHANNEL_MAX_MESSAGE_CAPS) {
+          max_caps = CHANNEL_MAX_MESSAGE_CAPS;
         }
-
-        if (max_caps > 0) {
-          if (user_caps_out >= USER_STACK_TOP ||
-              user_caps_out + max_caps * sizeof(cap_ptr_t) > USER_STACK_TOP) {
-            *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
-            break;
-          }
+        // Check this first, since the capabilities have to be put in the caller's
+        // table before their slots are known.
+        if (!user_is_writable(&caller_proc->memory_space, user_caps_out,
+                              max_caps * sizeof(cap_ptr_t))) {
+          *ret0 = (trap_register_t)SYS_ERR_INVALID_ARG;
+          break;
         }
 
         struct capability cap_channel;
@@ -943,8 +973,8 @@ void syscall_handler(size_t syscall_num,
         size_t actual_caps = 0;
 
         int read_res =
-            channel_read(ep, (void*)user_buf, max_buf_len, &actual_len,
-                         received_caps, max_caps, &actual_caps);
+            channel_read(ep, &caller_proc->memory_space, user_buf, max_buf_len,
+                         &actual_len, received_caps, max_caps, &actual_caps);
         cap_release(&cap_channel);
         if (read_res != SYS_OK) {
           *ret0 = (trap_register_t)read_res;
@@ -955,17 +985,17 @@ void syscall_handler(size_t syscall_num,
           break;
         }
 
-        cap_ptr_t* out_slots = (cap_ptr_t*)user_caps_out;
+        cap_ptr_t received_slots[CHANNEL_MAX_MESSAGE_CAPS] = {0};
         for (size_t i = 0; i < actual_caps; i++) {
-          cap_ptr_t assigned = 0;
           int ins_res = cap_table_insert(cnode, CAP_SLOT_ANY, &received_caps[i],
-                                         &assigned);
+                                         &received_slots[i]);
           if (ins_res != SYS_OK) {
             cap_release(&received_caps[i]);
-          } else if (out_slots != NULL) {
-            out_slots[i] = assigned;
           }
         }
+        // Only fails if another thread has just unmapped it.
+        copy_to_user(&caller_proc->memory_space, user_caps_out, received_slots,
+                     actual_caps * sizeof(received_slots[0]));
 
         *ret0 = (trap_register_t)SYS_OK;
         if (ret1 != NULL) {
@@ -1045,7 +1075,8 @@ void syscall_handler(size_t syscall_num,
       {
         struct notification* notification;
         int result = cnode == NULL ? SYS_ERR_INVALID_ARG
-                                   : notification_create(&notification);
+                                   : notification_create(caller_proc->budget,
+                                                         &notification);
         if (result != SYS_OK) {
           *ret0 = (trap_register_t)result;
           break;
@@ -1216,8 +1247,9 @@ void syscall_handler(size_t syscall_num,
         cap_ptr_t out_slot = (cap_ptr_t)args[1];
 
         struct capability cap_vspace;
-        int lookup_res = cap_table_lookup(cnode, vspace_slot, CAP_TYPE_VSPACE,
-                                          CAP_RIGHT_READ, &cap_vspace);
+        // The new capability takes over this reference.
+        int lookup_res = cap_table_acquire(cnode, vspace_slot, CAP_TYPE_VSPACE,
+                                           CAP_RIGHT_READ, &cap_vspace);
         if (lookup_res != SYS_OK) {
           *ret0 = (trap_register_t)lookup_res;
           break;
@@ -1234,6 +1266,9 @@ void syscall_handler(size_t syscall_num,
         cap_ptr_t assigned_slot = 0;
         int ins_res =
             cap_table_insert(cnode, out_slot, &cap_cnode, &assigned_slot);
+        if (ins_res != SYS_OK) {
+          cap_release(&cap_cnode);
+        }
         *ret0 = (trap_register_t)ins_res;
         if (ret1 != NULL) {
           *ret1 = (trap_register_t)assigned_slot;
@@ -1262,12 +1297,12 @@ void syscall_handler(size_t syscall_num,
           break;
         }
 
+        struct capability cap_cnode = {0};
         struct capability_table* dest_table = cnode;
         if (dest_cnode_slot != 0 && dest_cnode_slot != CAP_SLOT_CNODE) {
-          struct capability cap_cnode;
           int cnode_res =
-              cap_table_lookup(cnode, dest_cnode_slot, CAP_TYPE_CNODE,
-                               CAP_RIGHT_WRITE, &cap_cnode);
+              cap_table_acquire(cnode, dest_cnode_slot, CAP_TYPE_CNODE,
+                                CAP_RIGHT_WRITE, &cap_cnode);
           if (cnode_res != SYS_OK) {
             *ret0 = (trap_register_t)cnode_res;
             break;
@@ -1278,6 +1313,7 @@ void syscall_handler(size_t syscall_num,
         cap_ptr_t assigned_slot = 0;
         int copy_res = cap_table_copy(cnode, src_slot, dest_table, dest_slot,
                                       rights_mask, badge, &assigned_slot);
+        cap_release(&cap_cnode);
         *ret0 = (trap_register_t)copy_res;
         if (ret1 != NULL) {
           *ret1 = (trap_register_t)assigned_slot;

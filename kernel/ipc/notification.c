@@ -1,22 +1,24 @@
 #include <ipc/notification.h>
 
 #include <common/syscall.h>
-#include <memory/kmem_cache.h>
+#include <memory/budget.h>
 
-static struct kmem_cache notification_cache;
+static struct budget_cache notification_cache;
 
 int init_notifications(void) {
-  return kmem_cache_init(&notification_cache, "notification",
-                         sizeof(struct notification));
+  return budget_cache_init(&notification_cache, sizeof(struct notification));
 }
 
-int notification_create(struct notification** out) {
-  struct notification* notification = kmem_cache_zalloc(&notification_cache);
+int notification_create(struct memory_budget* budget,
+                        struct notification** out) {
+  struct notification* notification =
+      budget_zalloc(budget, &notification_cache);
   if (notification == NULL) {
     return SYS_ERR_NO_MEM;
   }
   spinlock_init(&notification->lock);
   notification->references = 1;
+  notification->budget = budget;
   *out = notification;
   return SYS_OK;
 }
@@ -33,7 +35,7 @@ void notification_release(struct notification* notification) {
   spin_unlock_irqrestore(&notification->lock, irq);
   if (last) {
     wait_wake_all(&notification->waiters, UINT32_MAX, SYS_ERR_INVALID_CAP, 0);
-    kmem_cache_free(&notification_cache, notification);
+    budget_free(notification->budget, &notification_cache, notification);
   }
 }
 

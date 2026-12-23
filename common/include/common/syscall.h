@@ -9,10 +9,31 @@
 // Print one line of at most DEBUG_LOG_MAX_BYTES to the kernel console.
 #define SYSCALL_DEBUG_LOG 0x02
 #define DEBUG_LOG_MAX_BYTES 256
+#define SYSCALL_CPU_INFO 0x03
+// SYSCALL_CPU_INFO fields. CPUs are numbered from zero.
+#define CPU_INFO_COUNT 0
+// Where the caller was running, which may have changed by the time it looks.
+#define CPU_INFO_CURRENT 1
 
 // Memory & Address Space Syscalls
+// Create a process, which can use up to a limit of memory in bytes. It pays for what
+// it allocates, however many processes share it, for the messages it sends, for its
+// threads, and for keeping track of its mappings. Exceeding the limit fails with
+// SYS_ERR_NO_MEM.
+//
+// All of it counts towards the limit of the process which created it too, as does
+// the part which is reserved for it even if it does not use that. So it can always
+// have what is reserved, while more may not be available.
 #define SYSCALL_VSPACE_CREATE 0x10
+// Leaves only the limit of the creator, and of those above it.
+#define MEMORY_UNLIMITED SIZE_MAX
 #define SYSCALL_VSPACE_DESTROY 0x11
+#define SYSCALL_VSPACE_INFO 0x19
+// SYSCALL_VSPACE_INFO fields, in bytes. The memory used includes what is counted for
+// processes which it created.
+#define VSPACE_MEMORY_USED 0
+#define VSPACE_MEMORY_RESERVED 1
+#define VSPACE_MEMORY_LIMIT 2
 // Map part of a frame or memory range, given as an offset and size in whole
 // pages. Returns the address, which the kernel picks if VADDR_ANY is given.
 #define SYSCALL_VSPACE_MAP 0x12
@@ -47,6 +68,11 @@
 #define SYSCALL_TASK_CONFIGURE 0x21
 #define SYSCALL_TASK_START 0x22
 #define SYSCALL_TASK_SUSPEND 0x23
+// Let a task run only on the CPUs in a struct cpu_set, or on all if the address is
+// zero, which is the default. Others are ignored, but at least one must exist. The
+// caller has moved when this returns. Another task which is running moves very
+// soon. Other tasks can still run on these CPUs.
+#define SYSCALL_TASK_SET_AFFINITY 0x24
 
 // Inter-Process Communication Syscalls
 #define SYSCALL_ENDPOINT_CREATE 0x30
@@ -87,7 +113,9 @@
 #define SYSCALL_DMA_MAPPING_INFO 0x51
 // Create the DMA context of a PCI function, identified by its requester ID. Fails
 // with SYS_ERR_UNSUPPORTED unless an IOMMU confines the device to memory mapped
-// for it, and with SYS_ERR_BUSY if the function already has a context.
+// for it, and with SYS_ERR_BUSY if the function already has a context. The
+// process given pays for the context and for the tables which translate addresses,
+// so this should be the driver which is going to map memory in it.
 #define SYSCALL_DMA_CONTEXT_CREATE 0x53
 
 // Notification Syscalls

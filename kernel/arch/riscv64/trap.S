@@ -15,6 +15,17 @@ arch_trap_entry:
   // sp is 0, sscratch holds the original supervisor sp.
   csrrw sp, sscratch, sp          // Restore supervisor sp; sscratch is 0 again
   addi sp, sp, -TF_SIZE           // Allocate trap frame on supervisor stack
+
+  // Below the stack is unmapped, so saving anything there would trap here forever.
+  csrw sscratch, s0
+  srai s0, sp, KERNEL_STACKS_SHIFT
+  addi s0, s0, -KERNEL_STACKS_PREFIX
+  bnez s0, 1f                     // Not on one of the mapped stacks
+  slli s0, sp, 63 - KERNEL_STACK_SHIFT
+  bgez s0, .Lstack_overflow       // In the lower half of a slot
+1:
+  csrrw s0, sscratch, zero
+
   sd s0, TF_S0(sp)                // Save s0 temporarily
   addi s0, sp, TF_SIZE            // Compute original supervisor sp
   sd s0, TF_SP(sp)                // Save original sp in trap frame
@@ -163,3 +174,26 @@ arch_trap_entry:
   ld t6, TF_T6(sp)
   addi sp, sp, TF_SIZE                // Deallocate trap frame
   sret
+
+// Never returns, so registers need not be kept.
+.Lstack_overflow:
+  addi a0, sp, TF_SIZE
+  csrr a1, sepc
+  csrw sscratch, zero
+  la sp, overflow_stack_top
+  la t0, overflow_stack_used
+  li t1, 1
+  amoswap.w.aq t1, t1, (t0)
+  beqz t1, 2f
+1:
+  wfi                             // Another CPU is using the stack
+  j 1b
+2:
+  call arch_trap_stack_overflow
+
+.section .bss
+.balign 16
+  .skip 4096
+overflow_stack_top:
+overflow_stack_used:
+  .word 0

@@ -8,10 +8,14 @@
 #include "fs_test.h"
 
 #define MAX_LISTED 32
+// It uses about 400 KiB with one client.
+#define EXT2D_MEMORY_RESERVED (1024 * 1024)
+#define EXT2D_MEMORY_LIMIT (16 * 1024 * 1024)
 
 static int start(uint32_t disk, uint32_t root, const struct cpio_file* ext2d) {
   struct program program;
-  int err = program_load(ext2d->data, ext2d->size, &program);
+  int err = program_load(ext2d->data, ext2d->size, EXT2D_MEMORY_RESERVED,
+                         EXT2D_MEMORY_LIMIT, &program);
   if (err != SYS_OK) {
     return err;
   }

@@ -1,8 +1,8 @@
 #pragma once
 
+#include <stdint.h>
 #include <core/kmain.h>
 #include <memory/regions.h>
-#include <stdint.h>
 
 // Translate an address in the fixed higher-half kernel mapping. The selected
 // architecture supplies the implementation; this does not walk page tables.
@@ -11,6 +11,12 @@ uintptr_t arch_kernel_phys_to_virt(uintptr_t phys);
 
 // Higher-Half Direct Map (HHDM) base address (Sv39 Slot 256).
 #define HHDM_BASE 0xffffffc000000000ULL
+
+// Kernel stacks are mapped here, above the direct map. The trap entry code knows
+// these values as well.
+#define KERNEL_STACKS_BASE 0xffffffe000000000ULL
+#define KERNEL_STACKS_SIZE (64ULL << 30)
+#define KERNEL_STACK_SIZE (16ULL << 10)
 
 // Translate between physical addresses and their Higher-Half Direct Map virtual addresses.
 uintptr_t arch_phys_to_virt(uintptr_t phys);

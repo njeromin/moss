@@ -8,6 +8,10 @@
 #include <pci/driver.h>
 #include <program/program.h>
 
+// A disk driver uses about 250 KiB, and more when its client reads replies slowly.
+#define DRIVER_MEMORY_RESERVED (512 * 1024)
+#define DRIVER_MEMORY_LIMIT (4 * 1024 * 1024)
+
 struct driver {
   uint32_t id;
   const char* program;
@@ -55,7 +59,7 @@ static int grant_device(const struct program* program, struct pci_function at,
                         const struct bars* bars, uint32_t interrupt_line) {
   uint32_t slot = CAP_SLOT_NULL;
   int err = sys_dma_context_create(CAP_SLOT_PCI_BRIDGE, requester_id(at), 64,
-                                   CAP_SLOT_ANY, &slot);
+                                   program->vspace, CAP_SLOT_ANY, &slot);
   err = give(program, err, slot, PCI_DRIVER_SLOT_DMA);
   if (err == SYS_OK) {
     err =
@@ -95,7 +99,8 @@ void driver_start(const struct driver* driver, struct pci_function at,
   struct program program;
   int err = SYS_ERR_NOT_FOUND;
   if (cpio_find(initramfs, initramfs_size, driver->program, &file) == 0) {
-    err = program_load(file.data, file.size, &program);
+    err = program_load(file.data, file.size, DRIVER_MEMORY_RESERVED,
+                       DRIVER_MEMORY_LIMIT, &program);
   }
   if (err == SYS_OK) {
     err = grant_device(&program, at, window, bars, interrupt_line);

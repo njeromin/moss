@@ -1,7 +1,7 @@
 #include <sched/wait.h>
 
-#include <arch/smp.h>
 #include <arch/memory/layout.h>
+#include <arch/smp.h>
 #include <arch/timer.h>
 #include <arch/user.h>
 #include <common/memory.h>
@@ -104,6 +104,7 @@ static void wake(struct task* task, int result, uint64_t value) {
   } else {
     wait->queue->tail = wait->prev;
   }
+  wait->queue = NULL;
   remove_timeout(wait);
   arch_user_context_set_results(task->trap_frame, (uintptr_t)result, value);
   sched_schedule(task);
@@ -114,6 +115,16 @@ _Noreturn void wait_block(struct wait_queue* queue, uint32_t signals,
                           void (*release)(void* object), void* object) {
   struct task* task = sched_current_task();
   spin_lock_irqsave(&wait_lock);
+  // Checked with the lock held, so wait_cancel either finds the task in the queue
+  // or was called before this.
+  if (task_must_exit(task)) {
+    spin_unlock_irqrestore(&wait_lock, false);
+    spin_unlock_irqrestore(object_lock, false);
+    if (release != NULL) {
+      release(object);
+    }
+    sched_exit(-1);
+  }
   task->wait.queue = queue;
   task->wait.signals = signals;
   task->wait.prev = queue->tail;
@@ -154,6 +165,16 @@ bool wait_wake_one(struct wait_queue* queue, int result, uint64_t value) {
   }
   spin_unlock_irqrestore(&wait_lock, irq);
   return task != NULL;
+}
+
+bool wait_cancel(struct task* task) {
+  bool irq = spin_lock_irqsave(&wait_lock);
+  bool blocked = task->wait.queue != NULL;
+  if (blocked) {
+    wake(task, SYS_ERR_INVALID_CAP, 0);
+  }
+  spin_unlock_irqrestore(&wait_lock, irq);
+  return blocked;
 }
 
 uint64_t wait_next_deadline(void) {

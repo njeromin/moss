@@ -7,7 +7,9 @@
 #include <common/memory.h>
 #include <core/console.h>
 #include <core/panic.h>
+#include <memory/budget.h>
 #include <memory/init.h>
+#include <memory/kernel_stack.h>
 #include <memory/memory_range.h>
 #include <memory/pmm.h>
 #include <memory/vmm.h>
@@ -43,7 +45,7 @@ static void init_userspace(const struct device_discovery_info* discovery) {
     kpanic("Failed to find init task in initramfs.\n");
   }
 
-  struct process* proc = process_create();
+  struct process* proc = process_create(memory_budget_root());
   if (proc == NULL) {
     kpanic("Failed to create initd process.\n");
   }
@@ -65,6 +67,7 @@ static void init_userspace(const struct device_discovery_info* discovery) {
       .badge = proc->pid,
       .object = proc,
   };
+  process_retain(proc);
   cap_table_insert(&proc->capabilities, CAP_SLOT_VSPACE, &cap_vspace, NULL);
 
   struct capability cap_cnode = {
@@ -73,6 +76,7 @@ static void init_userspace(const struct device_discovery_info* discovery) {
       .badge = proc->pid,
       .object = &proc->capabilities,
   };
+  process_retain(proc);
   cap_table_insert(&proc->capabilities, CAP_SLOT_CNODE, &cap_cnode, NULL);
 
   struct capability cap_task = {
@@ -119,10 +123,15 @@ static void init_userspace(const struct device_discovery_info* discovery) {
     cap_table_insert(&proc->capabilities, CAP_SLOT_IRQ_LINES, &cap_lines, NULL);
   }
 
+  memory_budget_limit_root();
+
   console_log(_CONSOLE_LOG_SUBJECT,
               "Scheduling init task (tid=%zu, entry=0x%zx).\n", task->tid,
               (size_t)load_result.entry_point);
-  sched_schedule(task);
+  if (!task_start(task, 0)) {
+    kpanic("Failed to start initd.\n");
+  }
+  process_release(proc);
 }
 
 void kmain(struct entry_info entry_info) {
@@ -138,6 +147,9 @@ void kmain(struct entry_info entry_info) {
 
   irq_init(&entry_info.device_discovery, entry_info.boot_cpu_hardware_id);
 
+  if (init_kernel_stacks() != 0) {
+    kpanic("Failed to initialise kernel stacks.\n");
+  }
   init_proc_system();
   if (init_channels() != 0 || init_notifications() != 0) {
     kpanic("Failed to initialise IPC.\n");

@@ -10,7 +10,7 @@
 static struct vmm_space kernel_space;
 
 enum vmm_status vmm_init(void) {
-  if (arch_paging_create_space(&kernel_space.root_phys) != 0) {
+  if (arch_paging_create_space(NULL, &kernel_space.root_phys) != 0) {
     return VMM_ERROR;
   }
 
@@ -85,7 +85,7 @@ enum vmm_status vmm_create_space(struct vmm_space* space) {
     return VMM_ERROR;
   }
 
-  if (arch_paging_create_space(&space->root_phys) != PAGING_OK) {
+  if (arch_paging_create_space(space->budget, &space->root_phys) != PAGING_OK) {
     return VMM_ERROR;
   }
   space->tag = arch_paging_alloc_tag();
@@ -97,7 +97,7 @@ enum vmm_status vmm_destroy_space(struct vmm_space* space) {
     return VMM_ERROR;
   }
 
-  arch_paging_destroy_space(space->root_phys, space->tag);
+  arch_paging_destroy_space(space->root_phys, space->tag, space->budget);
   arch_paging_release_tag(space->tag);
   space->root_phys = 0;
   space->tag = 0;
@@ -116,8 +116,20 @@ enum vmm_status vmm_map(struct vmm_space* space, uintptr_t virt, uintptr_t phys,
     return VMM_ERROR;
   }
 
-  return arch_paging_map_range(space->root_phys, virt, phys, size, flags) ==
-                 PAGING_OK
+  return arch_paging_map_range(space->root_phys, virt, phys, size, flags,
+                               space->budget) == PAGING_OK
+             ? VMM_OK
+             : VMM_ERROR;
+}
+
+enum vmm_status vmm_map_pages(struct vmm_space* space, virt_addr_t virt,
+                              const phys_addr_t* pages, size_t count,
+                              uint8_t flags) {
+  if (space == NULL) {
+    return VMM_ERROR;
+  }
+  return arch_paging_map_pages(space->root_phys, virt, pages, count, flags,
+                               space->budget) == PAGING_OK
              ? VMM_OK
              : VMM_ERROR;
 }
@@ -157,7 +169,8 @@ enum vmm_status vmm_unmap(struct vmm_space* space, uintptr_t virt,
     return VMM_ERROR;
   }
 
-  return arch_paging_unmap_range(space->root_phys, virt, size) == PAGING_OK
+  return arch_paging_unmap_range(space->root_phys, virt, size, space->budget) ==
+                 PAGING_OK
              ? VMM_OK
              : VMM_ERROR;
 }

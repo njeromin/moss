@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <syscall.h>
+#include "limits_test.h"
 
 #define MILLISECOND 1000000ULL
 #define BIT_DONE 1
@@ -323,6 +324,7 @@ static int test_delete_while_waiting(void) {
 }
 
 int ipc_test(void) {
+  size_t used_before = memory_used(CAP_SLOT_VSPACE);
   int (*const tests[])(void) = {
       test_bits,
       test_timeouts,
@@ -338,6 +340,10 @@ int ipc_test(void) {
     if (failed_step != 0) {
       return failed_step;
     }
+  }
+  // The next test must not find threads which are still exiting.
+  if (!wait_memory_used(used_before)) {
+    return 99;
   }
   log_line("initd: IPC test passed");
   return 0;

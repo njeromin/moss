@@ -7,21 +7,23 @@
 #include <proc/capabilities.h>
 
 struct frame_run;
+struct memory_budget;
 
 // Memory shared by processes and devices. Capabilities and mappings each hold a
 // reference, and the last one to go frees all of it, even if they only covered
 // part. The pages need not be physically contiguous.
 struct frame_object {
   size_t references;
-  size_t count;  // In frames.
+  struct memory_budget* budget;  // Of whoever created it.
+  size_t count;                  // In frames.
   struct frame_run* runs;
 };
 
 int init_frames(void);
 
-// Allocate zeroed memory. The caller owns one reference. Returns NULL if there
-// is not enough.
-struct frame_object* frame_create(size_t count);
+// Allocate zeroed memory, charged to the budget until it is freed. The caller owns
+// one reference. Returns NULL if there is not enough.
+struct frame_object* frame_create(struct memory_budget* budget, size_t count);
 void frame_retain(struct frame_object* frame);
 // The caller must have removed the mapping, if any, which the reference was for.
 void frame_release(struct frame_object* frame);

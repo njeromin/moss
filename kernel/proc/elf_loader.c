@@ -125,7 +125,8 @@ int elf_load_bootstrap(struct process* proc, const void* elf_data,
       return ELF_LOAD_ERR_UNSUPPORTED;
     }
 
-    struct frame_object* frame = frame_create(seg_size / PAGE_SIZE);
+    struct frame_object* frame =
+        frame_create(proc->budget, seg_size / PAGE_SIZE);
     if (frame == NULL) {
       console_log(_CONSOLE_LOG_SUBJECT,
                   "Failed to allocate physical memory for segment.\n");

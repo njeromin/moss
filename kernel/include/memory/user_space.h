@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <common/rbtree.h>
@@ -14,13 +15,18 @@ struct user_space {
   // Held while user memory is accessed through its physical address, which keeps
   // it from being unmapped and freed. Taken before the paging lock.
   struct spinlock lock;
+  bool closed;              // Destroyed, so nothing can be mapped.
   struct rb_tree mappings;  // By address.
 };
 
 int init_user_spaces(void);
 
-enum vmm_status user_space_create(struct user_space* space);
-// Remove every mapping. No CPU may still be using the space.
+// Page tables and records of mappings are charged to the budget, but not the memory
+// which is mapped.
+enum vmm_status user_space_create(struct user_space* space,
+                                  struct memory_budget* budget);
+// Remove every mapping and refuse new ones. No CPU may still have the space
+// loaded, but other processes may still try to map memory in it.
 void user_space_destroy(struct user_space* space);
 
 // These return a syscall error code. Addresses and sizes must be page-aligned

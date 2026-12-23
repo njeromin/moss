@@ -75,7 +75,7 @@ void paging_smp_test(void) {
   CHECK(pmm_alloc(1, &second) == PMM_OK);
   *(uint64_t*)arch_phys_to_virt(first) = 11;
   *(uint64_t*)arch_phys_to_virt(second) = 22;
-  CHECK(arch_paging_create_space(&test_root) == PAGING_OK);
+  CHECK(arch_paging_create_space(NULL, &test_root) == PAGING_OK);
   CHECK(arch_paging_map(test_root, VA, first, PAGE_READ | PAGE_WRITE) ==
         PAGING_OK);
   uintptr_t entry = paging_smp_entry_address;  // linker places .init physically
@@ -98,7 +98,7 @@ void paging_smp_test(void) {
   while (sbi_hart_get_status(hart).value != 1) {
     __asm__ volatile("nop");
   }
-  arch_paging_destroy_space(test_root, 0);
+  arch_paging_destroy_space(test_root, 0, NULL);
   CHECK(pmm_free(first, 1) == PMM_OK);
   CHECK(pmm_free(second, 1) == PMM_OK);
   console_log("paging_test",

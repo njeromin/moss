@@ -8,6 +8,7 @@
 // A word of pending bits which tasks can sleep on. Signalling sets bits, merging
 // with any already pending; waiting returns and clears all of them.
 struct notification {
+  struct memory_budget* budget;
   struct spinlock lock;
   size_t references;
   uint64_t bits;
@@ -17,7 +18,9 @@ struct notification {
 int init_notifications(void);
 
 // The caller owns one reference. Capabilities and bindings each hold one.
-int notification_create(struct notification** out);
+// Charged to the budget until it is freed.
+int notification_create(struct memory_budget* budget,
+                        struct notification** out);
 void notification_retain(struct notification* notification);
 // Dropping the last reference makes any remaining waits fail with
 // SYS_ERR_INVALID_CAP, since nothing can signal them any more.

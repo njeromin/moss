@@ -26,6 +26,8 @@ enum dma_direction {
   DMA_BIDIRECTIONAL,
 };
 
+struct memory_budget;
+
 enum dma_result {
   DMA_OK = 0,
   DMA_ERROR_INVALID_INPUT = -1,
@@ -79,7 +81,7 @@ enum dma_result dma_map(struct dma_ctx* ctx, const struct dma_memory* memory,
                         enum dma_direction direction, struct dma_mapping** out);
 // As dma_map, for part of a frame object. It is one range to the device even if
 // its pages are scattered, which a direct DMA context does not support.
-enum dma_result dma_map_frame(struct dma_ctx* ctx,
+enum dma_result dma_map_frame(struct memory_budget* budget, struct dma_ctx* ctx,
                               const struct frame_view* view,
                               enum dma_direction direction,
                               struct dma_mapping** out);

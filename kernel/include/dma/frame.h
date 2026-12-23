@@ -9,8 +9,10 @@ struct dma_frame;
 
 int init_dma_frames(void);
 
-// The caller owns one reference to the new mapping.
-enum dma_result dma_frame_map(struct dma_ctx* ctx, struct frame_view view,
+// The caller owns one reference to the new mapping. Its records are charged to the
+// budget, but not the memory.
+enum dma_result dma_frame_map(struct memory_budget* budget, struct dma_ctx* ctx,
+                              struct frame_view view,
                               enum dma_direction direction,
                               struct dma_frame** out);
 void dma_frame_retain(struct dma_frame* mapping);

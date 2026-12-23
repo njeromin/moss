@@ -17,21 +17,22 @@ int program_test(const void* elf, size_t elf_size) {
   }
   struct program program;
   for (int i = 0; i < ROUNDS; ++i) {
-    if (program_load(elf, elf_size, &program) != SYS_OK) {
+    if (program_load(elf, elf_size, 0, MEMORY_UNLIMITED, &program) != SYS_OK) {
       return 1;
     }
     program_destroy(&program);
 
     // Not an ELF file, and one which is cut short inside its first segment. Half
     // the file would not do, as debugging data follows the segments.
-    if (program_load((const uint8_t*)elf + 1, elf_size - 1, &program) !=
-            SYS_ERR_INVALID_ARG ||
-        program_load(elf, FRAME_SIZE + 16, &program) != SYS_ERR_INVALID_ARG) {
+    if (program_load((const uint8_t*)elf + 1, elf_size - 1, 0, MEMORY_UNLIMITED,
+                     &program) != SYS_ERR_INVALID_ARG ||
+        program_load(elf, FRAME_SIZE + 16, 0, MEMORY_UNLIMITED, &program) !=
+            SYS_ERR_INVALID_ARG) {
       return 2;
     }
 
     // A program which cannot be started is destroyed.
-    if (program_load(elf, elf_size, &program) != SYS_OK) {
+    if (program_load(elf, elf_size, 0, MEMORY_UNLIMITED, &program) != SYS_OK) {
       return 3;
     }
     program.entry = 0;

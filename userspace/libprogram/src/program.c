@@ -79,8 +79,9 @@ static int load_segments(const uint8_t* elf, size_t elf_size,
   return SYS_OK;
 }
 
-int program_load(const void* elf, size_t elf_size, struct program* out) {
-  int err = sys_vspace_create(CAP_SLOT_ANY, &out->vspace);
+int program_load(const void* elf, size_t elf_size, size_t reserved,
+                 size_t limit, struct program* out) {
+  int err = sys_vspace_create(reserved, limit, CAP_SLOT_ANY, &out->vspace);
   if (err != SYS_OK) {
     return err;
   }

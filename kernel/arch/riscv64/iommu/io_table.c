@@ -3,6 +3,7 @@
 #include <arch/memory/layout.h>
 #include <asm/pte.h>
 #include <common/memory.h>
+#include <memory/budget.h>
 #include <memory/pmm.h>
 
 #define TABLE_ENTRIES 512
@@ -15,14 +16,15 @@ static size_t table_index(uint64_t iova, int level) {
   return (iova >> (PAGE_SHIFT + level * 9)) & (TABLE_ENTRIES - 1);
 }
 
-enum iommu_result io_table_create(phys_addr_t phys_last,
+enum iommu_result io_table_create(struct memory_budget* budget,
+                                  phys_addr_t phys_last,
                                   phys_addr_t* out_root) {
   phys_addr_t phys;
-  if (pmm_alloc(1, &phys) != PMM_OK) {
+  if (budget_pmm_alloc(budget, 1, &phys) != PMM_OK) {
     return IOMMU_ERROR_NO_MEMORY;
   }
   if (phys > phys_last) {
-    pmm_free(phys, 1);
+    budget_pmm_free(budget, phys, 1);
     return IOMMU_ERROR_NO_MEMORY;
   }
   memory_set(table_at(phys), 0, PAGE_SIZE);
@@ -30,24 +32,26 @@ enum iommu_result io_table_create(phys_addr_t phys_last,
   return IOMMU_OK;
 }
 
-static void destroy_level(phys_addr_t phys, int level) {
+static void destroy_level(struct memory_budget* budget, phys_addr_t phys,
+                          int level) {
   if (level > 0) {
     const uint64_t* table = table_at(phys);
     for (size_t i = 0; i < TABLE_ENTRIES; ++i) {
       if (table[i] & PTE_VALID) {
-        destroy_level(pte_to_phys(table[i]), level - 1);
+        destroy_level(budget, pte_to_phys(table[i]), level - 1);
       }
     }
   }
-  pmm_free(phys, 1);
+  budget_pmm_free(budget, phys, 1);
 }
 
-void io_table_destroy(phys_addr_t root) {
-  destroy_level(root, 2);
+void io_table_destroy(struct memory_budget* budget, phys_addr_t root) {
+  destroy_level(budget, root, 2);
 }
 
-enum iommu_result io_table_map(phys_addr_t root, phys_addr_t phys_last,
-                               uint64_t iova, phys_addr_t phys, size_t size,
+enum iommu_result io_table_map(struct memory_budget* budget, phys_addr_t root,
+                               phys_addr_t phys_last, uint64_t iova,
+                               phys_addr_t phys, size_t size,
                                unsigned permissions) {
   // Without a process_id, devices access memory with user privilege. Hardware
   // A/D updates are not enabled, so set both bits in advance. Write-only leaves
@@ -63,7 +67,7 @@ enum iommu_result io_table_map(phys_addr_t root, phys_addr_t phys_last,
       uint64_t* pte = &table[table_index(iova + done, level)];
       if (!(*pte & PTE_VALID)) {
         phys_addr_t child;
-        enum iommu_result result = io_table_create(phys_last, &child);
+        enum iommu_result result = io_table_create(budget, phys_last, &child);
         if (result != IOMMU_OK) {
           return result;
         }

@@ -7,7 +7,7 @@ endif()
 
 set(linker_script "${CMAKE_CURRENT_SOURCE_DIR}/arch/${OS_ARCH}/linker.ld")
 if(KERNEL_SOURCES)
-    list(APPEND KERNEL_SOURCES core/kmain.c core/console.c core/panic.c proc/init.c proc/capabilities.c proc/cpu_set.c proc/process.c proc/task.c proc/elf_loader.c smp/smp.c sched/sched.c sched/run_queue.c sched/wait.c memory/init.c memory/memory_map.c memory/pmm.c memory/vmm.c memory/direct_map.c memory/boot_alloc.c memory/kmem_cache.c syscall/syscall.c initramfs/initramfs.c ipc/channel.c ipc/notification.c dma/dma.c dma/iova.c iommu/iommu.c iommu/fdt.c iommu/discovery.c irq/irq.c firmware/device_tree.c memory/memory_range.c memory/frame.c memory/user_space.c dma/frame.c pci/host_bridge.c)
+    list(APPEND KERNEL_SOURCES core/kmain.c core/console.c core/panic.c proc/init.c proc/capabilities.c proc/process.c proc/task.c proc/elf_loader.c smp/smp.c sched/sched.c sched/run_queue.c sched/wait.c memory/init.c memory/memory_map.c memory/pmm.c memory/vmm.c memory/direct_map.c memory/boot_alloc.c memory/kmem_cache.c memory/kmem_slab.c memory/budget.c memory/kernel_stack.c syscall/syscall.c initramfs/initramfs.c ipc/channel.c ipc/notification.c dma/dma.c dma/iova.c iommu/iommu.c iommu/fdt.c iommu/discovery.c irq/irq.c firmware/device_tree.c memory/memory_range.c memory/frame.c memory/user_copy.c memory/user_space.c dma/frame.c pci/host_bridge.c)
     if(EXISTS "${linker_script}")
         add_executable(kernel ${KERNEL_SOURCES})
         set_target_properties(kernel PROPERTIES SUFFIX .elf

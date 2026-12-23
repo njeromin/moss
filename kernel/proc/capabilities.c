@@ -2,12 +2,14 @@
 
 #include <common/memory.h>
 #include <common/syscall.h>
+#include <memory/frame.h>
 #include <dma/dma.h>
 #include <dma/frame.h>
 #include <ipc/channel.h>
 #include <ipc/notification.h>
 #include <irq/irq.h>
-#include <memory/frame.h>
+#include <proc/process.h>
+#include <proc/task.h>
 
 void cap_table_init(struct capability_table* table) {
   if (table == NULL) {
@@ -15,9 +17,21 @@ void cap_table_init(struct capability_table* table) {
   }
 
   spinlock_init(&table->lock);
-  table->ref_count = 1;
+  table->closed = false;
   table->capacity = CAP_TABLE_INITIAL_CAPACITY;
   memory_set(table->slots, 0, sizeof(table->slots));
+}
+
+void cap_table_destroy(struct capability_table* table) {
+  bool irq = spin_lock_irqsave(&table->lock);
+  table->closed = true;
+  spin_unlock_irqrestore(&table->lock, irq);
+  for (size_t i = 0; i < table->capacity; ++i) {
+    struct capability cap;
+    if (cap_table_take(table, (cap_ptr_t)i, CAP_TYPE_NONE, 0, &cap) == SYS_OK) {
+      cap_release(&cap);
+    }
+  }
 }
 
 static void cap_retain(const struct capability* cap) {
@@ -33,6 +47,43 @@ static void cap_retain(const struct capability* cap) {
     frame_retain(cap->object);
   } else if (cap->type == CAP_TYPE_DMA_MAPPING) {
     dma_frame_retain(cap->object);
+  } else if (cap->type == CAP_TYPE_VSPACE) {
+    process_retain(cap->object);
+  } else if (cap->type == CAP_TYPE_CNODE) {
+    process_retain(process_from_capabilities(cap->object));
+  } else if (cap->type == CAP_TYPE_TASK) {
+    task_retain(cap->object);
+  }
+}
+
+// Capabilities to a process or its tasks do not keep it alive from its own table.
+// Otherwise one which was never started could last forever. Call these with the
+// table locked, after adding and before removing one.
+
+// Returns whether to drop a reference to the process once the table is unlocked.
+static bool own_slot_added(struct capability_table* table,
+                           const struct capability* cap) {
+  if (cap->type == CAP_TYPE_TASK) {
+    struct task* task = cap->object;
+    return task->process == process_from_capabilities(table) &&
+           task->own_slots++ == 0;
+  }
+  return (cap->type == CAP_TYPE_VSPACE &&
+          cap->object == process_from_capabilities(table)) ||
+         (cap->type == CAP_TYPE_CNODE && cap->object == table);
+}
+
+static void own_slot_removed(struct capability_table* table,
+                             const struct capability* cap) {
+  struct process* proc = process_from_capabilities(table);
+  if (cap->type == CAP_TYPE_TASK) {
+    struct task* task = cap->object;
+    if (task->process == proc && --task->own_slots == 0) {
+      process_retain(proc);
+    }
+  } else if ((cap->type == CAP_TYPE_VSPACE && cap->object == proc) ||
+             (cap->type == CAP_TYPE_CNODE && cap->object == table)) {
+    process_retain(proc);
   }
 }
 
@@ -65,6 +116,7 @@ static int access_slot(struct capability_table* table, cap_ptr_t slot,
     if (access == ACCESS_ACQUIRE) {
       cap_retain(entry);
     } else if (access == ACCESS_TAKE) {
+      own_slot_removed(table, entry);
       *entry = (struct capability){0};
     }
   }
@@ -106,6 +158,12 @@ void cap_release(const struct capability* cap) {
     frame_release(cap->object);
   } else if (cap->type == CAP_TYPE_DMA_MAPPING) {
     dma_frame_release(cap->object);
+  } else if (cap->type == CAP_TYPE_VSPACE) {
+    process_release(cap->object);
+  } else if (cap->type == CAP_TYPE_CNODE) {
+    process_release(process_from_capabilities(cap->object));
+  } else if (cap->type == CAP_TYPE_TASK) {
+    task_release(cap->object);
   }
 }
 
@@ -117,6 +175,10 @@ int cap_table_insert(struct capability_table* table, cap_ptr_t slot,
   }
 
   bool irq = spin_lock_irqsave(&table->lock);
+  if (table->closed) {
+    spin_unlock_irqrestore(&table->lock, irq);
+    return SYS_ERR_INVALID_CAP;
+  }
 
   cap_ptr_t target_slot = slot;
   if (slot == CAP_SLOT_ANY) {
@@ -145,27 +207,15 @@ int cap_table_insert(struct capability_table* table, cap_ptr_t slot,
   }
 
   table->slots[target_slot] = *cap;
+  bool release_process = own_slot_added(table, cap);
   if (out_assigned_slot != NULL) {
     *out_assigned_slot = target_slot;
   }
 
   spin_unlock_irqrestore(&table->lock, irq);
-  return SYS_OK;
-}
-
-int cap_table_delete(struct capability_table* table, cap_ptr_t slot) {
-  if (table == NULL || slot >= table->capacity) {
-    return SYS_ERR_INVALID_ARG;
+  if (release_process) {
+    process_release(process_from_capabilities(table));
   }
-
-  bool irq = spin_lock_irqsave(&table->lock);
-
-  table->slots[slot].type = CAP_TYPE_NONE;
-  table->slots[slot].rights = 0;
-  table->slots[slot].badge = 0;
-  table->slots[slot].object = NULL;
-
-  spin_unlock_irqrestore(&table->lock, irq);
   return SYS_OK;
 }
 

@@ -115,7 +115,7 @@ static int test_transfer(void) {
   uint32_t peer;
   if (sys_frame_alloc(1, CAP_SLOT_ANY, &frame) != SYS_OK ||
       map(frame, first, READ_WRITE) != SYS_OK ||
-      sys_vspace_create(CAP_SLOT_ANY, &vspace) != SYS_OK ||
+      sys_vspace_create(0, MEMORY_UNLIMITED, CAP_SLOT_ANY, &vspace) != SYS_OK ||
       sys_cnode_create(vspace, CAP_SLOT_ANY, &cnode) != SYS_OK ||
       sys_cap_copy(frame, cnode, CAP_SLOT_ANY, 0, 0, NULL) != SYS_OK ||
       sys_vspace_map(vspace, frame, first, 0, MAP_TO_END, PROT_READ, NULL) !=

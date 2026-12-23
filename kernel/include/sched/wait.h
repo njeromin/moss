@@ -18,7 +18,7 @@ struct wait_queue {
 // A task's place in a wait queue and in its CPU's timeouts. Embedded in the
 // task, so that neither blocking nor waking allocates memory.
 struct task_wait {
-  struct wait_queue* queue;
+  struct wait_queue* queue;  // NULL unless blocked.
   struct task* prev;
   struct task* next;
   uint32_t signals;
@@ -46,6 +46,10 @@ void wait_wake_all(struct wait_queue* queue, uint32_t signals, int result,
                    uint64_t value);
 // Wake the oldest waiter, whatever its signals. Returns false if there is none.
 bool wait_wake_one(struct wait_queue* queue, int result, uint64_t value);
+
+// Wake a task so that it exits, as its process is dying. Returns false if it is
+// not blocked.
+bool wait_cancel(struct task* task);
 
 // For the scheduler: this CPU's next timeout in timer ticks, or UINT64_MAX, and
 // waking the tasks whose timeouts have passed.

@@ -1,7 +1,7 @@
 #include <memory/user_space.h>
 
 #include <common/syscall.h>
-#include <memory/kmem_cache.h>
+#include <memory/budget.h>
 #include <memory/pmm.h>
 
 // Addresses are picked from this area, which is above the segments of programs and
@@ -25,11 +25,10 @@ struct user_mapping {
 _Static_assert(offsetof(struct user_mapping, node) == 0,
                "a node can be converted to its mapping");
 
-static struct kmem_cache mapping_cache;
+static struct budget_cache mapping_cache;
 
 int init_user_spaces(void) {
-  return kmem_cache_init(&mapping_cache, "user_mapping",
-                         sizeof(struct user_mapping));
+  return budget_cache_init(&mapping_cache, sizeof(struct user_mapping));
 }
 
 static size_t largest_gap(const struct rb_node* node) {
@@ -47,25 +46,32 @@ static void update_largest_gap(struct rb_node* node) {
   }
 }
 
-enum vmm_status user_space_create(struct user_space* space) {
+enum vmm_status user_space_create(struct user_space* space,
+                                  struct memory_budget* budget) {
   spinlock_init(&space->lock);
+  space->closed = false;
   space->mappings = (struct rb_tree){.update = update_largest_gap};
+  space->vmm.budget = budget;
   return vmm_create_space(&space->vmm);
 }
 
 // The memory must no longer be reachable through these mappings.
-static void free_mappings(struct user_mapping* mapping) {
+static void free_mappings(struct memory_budget* budget,
+                          struct user_mapping* mapping) {
   while (mapping != NULL) {
     struct user_mapping* next = mapping->next;
     if (mapping->frame != NULL) {
       frame_release(mapping->frame);
     }
-    kmem_cache_free(&mapping_cache, mapping);
+    budget_free(budget, &mapping_cache, mapping);
     mapping = next;
   }
 }
 
 void user_space_destroy(struct user_space* space) {
+  bool irq = spin_lock_irqsave(&space->lock);
+  space->closed = true;
+  spin_unlock_irqrestore(&space->lock, irq);
   vmm_destroy_space(&space->vmm);
   struct user_mapping* removed = NULL;
   while (space->mappings.root != NULL) {
@@ -74,7 +80,7 @@ void user_space_destroy(struct user_space* space) {
     mapping->next = removed;
     removed = mapping;
   }
-  free_mappings(removed);
+  free_mappings(space->vmm.budget, removed);
 }
 
 static bool is_free(const struct user_space* space, virt_addr_t virt,
@@ -193,13 +199,16 @@ static bool install(struct vmm_space* vmm, virt_addr_t virt,
 static int map(struct user_space* space, virt_addr_t virt,
                const struct source* source, size_t size, uint8_t flags,
                virt_addr_t* mapped) {
-  struct user_mapping* mapping = kmem_cache_zalloc(&mapping_cache);
+  struct user_mapping* mapping =
+      budget_zalloc(space->vmm.budget, &mapping_cache);
   if (mapping == NULL) {
     return SYS_ERR_NO_MEM;
   }
   int result = SYS_OK;
   bool irq = spin_lock_irqsave(&space->lock);
-  if (virt == VADDR_ANY && !pick_address(space, size, &virt)) {
+  if (space->closed) {
+    result = SYS_ERR_INVALID_CAP;
+  } else if (virt == VADDR_ANY && !pick_address(space, size, &virt)) {
     result = SYS_ERR_NO_MEM;
   } else if (!is_free(space, virt, size)) {
     result = SYS_ERR_ALREADY_MAPPED;
@@ -221,7 +230,7 @@ static int map(struct user_space* space, virt_addr_t virt,
   }
   spin_unlock_irqrestore(&space->lock, irq);
   if (result != SYS_OK) {
-    kmem_cache_free(&mapping_cache, mapping);
+    budget_free(space->vmm.budget, &mapping_cache, mapping);
   }
   return result;
 }
@@ -242,6 +251,10 @@ int user_space_map_range(struct user_space* space, virt_addr_t virt,
 
 int user_space_unmap(struct user_space* space, virt_addr_t virt, size_t size) {
   bool irq = spin_lock_irqsave(&space->lock);
+  if (space->closed) {
+    spin_unlock_irqrestore(&space->lock, irq);
+    return SYS_ERR_INVALID_CAP;
+  }
   size_t covered = 0;
   for (struct rb_node* node = rb_find(&space->mappings, virt);
        node != NULL && node->key == virt + covered && covered < size;
@@ -265,6 +278,6 @@ int user_space_unmap(struct user_space* space, virt_addr_t virt, size_t size) {
     removed = mapping;
   }
   spin_unlock_irqrestore(&space->lock, irq);
-  free_mappings(removed);
+  free_mappings(space->vmm.budget, removed);
   return SYS_OK;
 }

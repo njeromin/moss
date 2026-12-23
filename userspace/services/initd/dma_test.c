@@ -5,11 +5,14 @@
 #include <stdint.h>
 #include <syscall.h>
 #include <vm.h>
+#include "limits_test.h"
 #include "test_device.h"
 
 // PCI address 00:01.0.
 #define DEVICE 1
 #define REQUESTER_ID (DEVICE << 3)
+
+#define MIB ((size_t)1024 * 1024)
 
 // Free addresses in initd.
 #define REUSE_FRAMES 16
@@ -27,7 +30,7 @@
 
 static int create_context(uint32_t* slot) {
   return sys_dma_context_create(CAP_SLOT_PCI_BRIDGE, REQUESTER_ID, 64,
-                                CAP_SLOT_ANY, slot);
+                                CAP_SLOT_VSPACE, CAP_SLOT_ANY, slot);
 }
 
 // Only one context may exist per device, so creating another shows whether the
@@ -43,19 +46,22 @@ static bool context_exists(void) {
 
 static int test_arguments(void) {
   uint32_t slot;
-  if (sys_dma_context_create(CAP_SLOT_PCI_BRIDGE, 0x10000, 64, CAP_SLOT_ANY,
-                             &slot) != SYS_ERR_INVALID_ARG ||
-      sys_dma_context_create(CAP_SLOT_PCI_BRIDGE, REQUESTER_ID, 0, CAP_SLOT_ANY,
+  if (sys_dma_context_create(CAP_SLOT_PCI_BRIDGE, 0x10000, 64, CAP_SLOT_VSPACE,
+                             CAP_SLOT_ANY, &slot) != SYS_ERR_INVALID_ARG ||
+      sys_dma_context_create(CAP_SLOT_PCI_BRIDGE, REQUESTER_ID, 0,
+                             CAP_SLOT_VSPACE, CAP_SLOT_ANY,
                              &slot) != SYS_ERR_INVALID_ARG ||
       sys_dma_context_create(CAP_SLOT_PCI_BRIDGE, REQUESTER_ID, 65,
-                             CAP_SLOT_ANY, &slot) != SYS_ERR_INVALID_ARG ||
-      sys_dma_context_create(CAP_SLOT_VSPACE, REQUESTER_ID, 64, CAP_SLOT_ANY,
-                             &slot) != SYS_ERR_INVALID_CAP) {
+                             CAP_SLOT_VSPACE, CAP_SLOT_ANY,
+                             &slot) != SYS_ERR_INVALID_ARG ||
+      sys_dma_context_create(CAP_SLOT_VSPACE, REQUESTER_ID, 64, CAP_SLOT_VSPACE,
+                             CAP_SLOT_ANY, &slot) != SYS_ERR_INVALID_CAP) {
     return 1;
   }
   // A context which cannot be stored is destroyed.
   if (sys_dma_context_create(CAP_SLOT_PCI_BRIDGE, REQUESTER_ID, 64,
-                             CAP_SLOT_CNODE, &slot) != SYS_ERR_ALREADY_MAPPED ||
+                             CAP_SLOT_VSPACE, CAP_SLOT_CNODE,
+                             &slot) != SYS_ERR_ALREADY_MAPPED ||
       context_exists()) {
     return 2;
   }
@@ -140,7 +146,7 @@ static int test_process(void) {
   uint32_t vspace;
   uint32_t cnode;
   if (create_context(&context) != SYS_OK ||
-      sys_vspace_create(CAP_SLOT_ANY, &vspace) != SYS_OK ||
+      sys_vspace_create(0, MEMORY_UNLIMITED, CAP_SLOT_ANY, &vspace) != SYS_OK ||
       sys_cnode_create(vspace, CAP_SLOT_ANY, &cnode) != SYS_OK ||
       sys_cap_copy(context, cnode, CAP_SLOT_ANY, 0, 0, NULL) != SYS_OK) {
     return 6;
@@ -318,6 +324,42 @@ static int test_device(void) {
   return result;
 }
 
+// The process named pays for a context and for the tables which map memory in it, but
+// not for the memory.
+static int test_payer(void) {
+  uint32_t payer;
+  uint32_t context;
+  uint32_t frame;
+  uint32_t mapping;
+  size_t before = memory_used(CAP_SLOT_VSPACE);
+  if (sys_vspace_create(MIB, MIB, CAP_SLOT_ANY, &payer) != SYS_OK) {
+    return 40;
+  }
+  size_t created = memory_used(CAP_SLOT_VSPACE);
+  size_t idle = memory_used(payer);
+  if (sys_dma_context_create(CAP_SLOT_PCI_BRIDGE, REQUESTER_ID, 64, payer,
+                             CAP_SLOT_ANY, &context) != SYS_OK ||
+      memory_used(payer) < idle + FRAME_SIZE ||
+      memory_used(CAP_SLOT_VSPACE) != created) {
+    return 41;
+  }
+  size_t with_context = memory_used(payer);
+  if (sys_frame_alloc(1, CAP_SLOT_ANY, &frame) != SYS_OK ||
+      sys_dma_map(context, frame, 0, MAP_TO_END, PROT_READ, CAP_SLOT_ANY,
+                  &mapping) != SYS_OK ||
+      memory_used(payer) != with_context + 2 * FRAME_SIZE ||
+      memory_used(CAP_SLOT_VSPACE) - created < FRAME_SIZE) {
+    return 42;
+  }
+  if (sys_cap_delete(mapping) != SYS_OK || sys_cap_delete(frame) != SYS_OK ||
+      sys_cap_delete(context) != SYS_OK || memory_used(payer) != idle ||
+      sys_vspace_destroy(payer) != SYS_OK ||
+      memory_used(CAP_SLOT_VSPACE) != before) {
+    return 43;
+  }
+  return 0;
+}
+
 int dma_test(void) {
   uint32_t slot;
   int err = create_context(&slot);
@@ -334,7 +376,7 @@ int dma_test(void) {
   sys_cap_delete(slot);
 
   int (*const tests[])(void) = {test_arguments, test_references, test_rights,
-                                test_process, test_channel};
+                                test_process,   test_channel,    test_payer};
   for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); ++i) {
     int failed_step = tests[i]();
     if (failed_step != 0) {

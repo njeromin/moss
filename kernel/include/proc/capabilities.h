@@ -1,8 +1,9 @@
 #pragma once
 
-#include <common/syscall.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <common/syscall.h>
 #include <sync/spinlock.h>
 
 #define CAP_TABLE_INITIAL_CAPACITY 64
@@ -35,13 +36,16 @@ struct capability {
 
 struct capability_table {
   struct spinlock lock;
-  size_t ref_count;  // Number of tasks sharing this table
+  bool closed;  // Its process has ended, so nothing can be added.
   size_t capacity;
   struct capability slots[CAP_TABLE_INITIAL_CAPACITY];
 };
 
 // Initialise a capability table.
 void cap_table_init(struct capability_table* table);
+
+// Release every capability and refuse new ones.
+void cap_table_destroy(struct capability_table* table);
 
 // Lookup a capability with required rights.
 int cap_table_lookup(struct capability_table* table, cap_ptr_t slot,
@@ -60,17 +64,16 @@ int cap_table_take(struct capability_table* table, cap_ptr_t slot,
                    enum cap_type expected_type, uint8_t required_rights,
                    struct capability* out_cap);
 
-// Drop a capability's reference to its object. Does nothing for processes, tasks
-// and capability tables, which are not counted, or for ranges, which have no
-// object.
+// Drop a capability's reference to its object. Does nothing for ranges and PCI
+// host bridges, which are not counted.
 void cap_release(const struct capability* cap);
 
 // Insert a capability into a slot (or find first free slot if slot == CAP_SLOT_ANY).
+// Takes over the capability's reference to its object if it succeeds. The caller
+// must keep the table's process alive.
 int cap_table_insert(struct capability_table* table, cap_ptr_t slot,
-                     const struct capability* cap, cap_ptr_t* out_assigned_slot);
-
-// Empty a slot without releasing the object.
-int cap_table_delete(struct capability_table* table, cap_ptr_t slot);
+                     const struct capability* cap,
+                     cap_ptr_t* out_assigned_slot);
 
 // Copy capability from src to dest table. A nonzero badge replaces the original
 // for channels only; other types use the badge for kernel data, such as the

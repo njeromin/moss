@@ -6,6 +6,7 @@
 #include <asm/pte.h>
 #include <common/memory.h>
 #include <core/panic.h>
+#include <memory/budget.h>
 #include <memory/pmm.h>
 #include <sync/spinlock.h>
 #include "./paging_hw.h"
@@ -72,8 +73,9 @@ static size_t leaf_size(int level) {
 
 // Find the largest empty leaf slot the request can use. Existing branches
 // force smaller leaves; existing mappings must never be overwritten.
-static int walk_map(phys_addr_t root, virt_addr_t virt, phys_addr_t phys,
-                    size_t remaining, uint64_t** out_pte, size_t* out_size) {
+static int walk_map(struct memory_budget* budget, phys_addr_t root,
+                    virt_addr_t virt, phys_addr_t phys, size_t remaining,
+                    uint64_t** out_pte, size_t* out_size) {
   uint64_t* table = (uint64_t*)arch_phys_to_virt(root);
   for (int level = 2; level >= 0; --level) {
     uint64_t* pte = &table[vpn(virt, level)];
@@ -90,7 +92,7 @@ static int walk_map(phys_addr_t root, virt_addr_t virt, phys_addr_t phys,
         return PAGING_OK;
       }
       uintptr_t child;
-      if (pmm_alloc(1, &child) != PMM_OK) {
+      if (budget_pmm_alloc(budget, 1, &child) != PMM_OK) {
         return PAGING_ERR_NOMEM;
       }
       memory_set((void*)arch_phys_to_virt(child), 0, PAGE_SIZE);
@@ -105,9 +107,9 @@ static int walk_map(phys_addr_t root, virt_addr_t virt, phys_addr_t phys,
 // Preserve translation, permissions and conservative A/D history while
 // replacing a large leaf with 512 smaller leaves. Callers serialise software
 // page-table changes with paging_lock; CAS also preserves hardware A/D updates.
-static int split_leaf(uint64_t* pte, int level) {
+static int split_leaf(struct memory_budget* budget, uint64_t* pte, int level) {
   uintptr_t child;
-  if (pmm_alloc(1, &child) != PMM_OK) {
+  if (budget_pmm_alloc(budget, 1, &child) != PMM_OK) {
     return PAGING_ERR_NOMEM;
   }
   uint64_t* table = (uint64_t*)arch_phys_to_virt(child);
@@ -153,14 +155,15 @@ static uint64_t* walk_leaf(phys_addr_t root, virt_addr_t virt) {
 // Master kernel root saved during boot
 static phys_addr_t master_kernel_root = 0;
 
-static int create_space_locked(phys_addr_t* out_root) {
+static int create_space_locked(struct memory_budget* budget,
+                               phys_addr_t* out_root) {
   if (out_root == NULL) {
     return PAGING_ERR_INVALID_ARG;
   }
 
   // Allocate a single 4 KiB physical frame for the root table
   uintptr_t phys;
-  if (pmm_alloc(1, &phys) != PMM_OK) {
+  if (budget_pmm_alloc(budget, 1, &phys) != PMM_OK) {
     return PAGING_ERR_NOMEM;
   }
 
@@ -186,16 +189,16 @@ static int create_space_locked(phys_addr_t* out_root) {
       if (!(pte & PTE_VALID)) {
         uintptr_t child;
         if (pmm_alloc(1, &child) != PMM_OK) {
-          pmm_free(phys, 1);
+          budget_pmm_free(budget, phys, 1);
           return PAGING_ERR_NOMEM;
         }
         memory_set((void*)arch_phys_to_virt(child), 0, PAGE_SIZE);
         __atomic_store_n(&kernel_table[i], phys_to_ppn(child) | PTE_VALID,
                          __ATOMIC_RELEASE);
       } else if (pte & (PTE_READ | PTE_WRITE | PTE_EXECUTE)) {
-        int result = split_leaf(&kernel_table[i], 2);
+        int result = split_leaf(NULL, &kernel_table[i], 2);
         if (result != PAGING_OK) {
-          pmm_free(phys, 1);
+          budget_pmm_free(budget, phys, 1);
           return result;
         }
       }
@@ -209,7 +212,8 @@ static int create_space_locked(phys_addr_t* out_root) {
   return PAGING_OK;
 }
 
-static void destroy_space_locked(phys_addr_t root, size_t tag) {
+static void destroy_space_locked(phys_addr_t root, size_t tag,
+                                 struct memory_budget* budget) {
   if (root == 0 || root == master_kernel_root) {
     return;
   }
@@ -236,21 +240,22 @@ static void destroy_space_locked(phys_addr_t root, size_t tag) {
       }
 
       phys_addr_t table0_phys = pte_to_phys(pte1);
-      pmm_free(table0_phys, 1);
+      budget_pmm_free(budget, table0_phys, 1);
     }
 
-    pmm_free(table1_phys, 1);
+    budget_pmm_free(budget, table1_phys, 1);
   }
 
-  pmm_free(root, 1);
+  budget_pmm_free(budget, root, 1);
 }
 
 static void switch_space_locked(phys_addr_t root, size_t tag) {
   riscv64_paging_activate(root, tag);
 }
 
-static int map_leaf(phys_addr_t root, virt_addr_t virt, phys_addr_t phys,
-                    size_t remaining, unsigned permissions, size_t* mapped) {
+static int map_leaf(struct memory_budget* budget, phys_addr_t root,
+                    virt_addr_t virt, phys_addr_t phys, size_t remaining,
+                    unsigned permissions, size_t* mapped) {
   if ((virt & PAGE_MASK) != 0 || (phys & PAGE_MASK) != 0) {
     return PAGING_ERR_INVALID_ALIGNMENT;
   }
@@ -261,7 +266,7 @@ static int map_leaf(phys_addr_t root, virt_addr_t virt, phys_addr_t phys,
   }
 
   uint64_t* pte;
-  int result = walk_map(root, virt, phys, remaining, &pte, mapped);
+  int result = walk_map(budget, root, virt, phys, remaining, &pte, mapped);
   if (result != PAGING_OK) {
     return result;
   }
@@ -312,14 +317,15 @@ static int map_locked(phys_addr_t root, virt_addr_t virt, phys_addr_t phys,
     return PAGING_ERR_INVALID_ARG;
   }
   size_t mapped;
-  int result = map_leaf(root, virt, phys, PAGE_SIZE, permissions, &mapped);
+  int result =
+      map_leaf(NULL, root, virt, phys, PAGE_SIZE, permissions, &mapped);
   arch_paging_flush_all();
   return result;
 }
 
 static int map_range_locked(phys_addr_t root, virt_addr_t virt,
-                            phys_addr_t phys, size_t size,
-                            unsigned permissions) {
+                            phys_addr_t phys, size_t size, unsigned permissions,
+                            struct memory_budget* budget) {
   if (root == 0 || size == 0 || (virt & PAGE_MASK) || (phys & PAGE_MASK) ||
       (size & PAGE_MASK) || size > UINTPTR_MAX - virt ||
       size > UINTPTR_MAX - phys) {
@@ -329,7 +335,7 @@ static int map_range_locked(phys_addr_t root, virt_addr_t virt,
   int result = PAGING_OK;
   for (size_t offset = 0; offset < size;) {
     size_t mapped;
-    result = map_leaf(root, virt + offset, phys + offset, size - offset,
+    result = map_leaf(budget, root, virt + offset, phys + offset, size - offset,
                       permissions, &mapped);
     if (result != PAGING_OK) {
       break;
@@ -353,6 +359,7 @@ static inline int is_table_empty(const uint64_t* table) {
 
 // Work left over from clearing entries, so that one flush covers all of them.
 struct unmap_batch {
+  struct memory_budget* budget;  // Which the tables are charged to.
   bool changed;
   // Detached tables, linked through their first entries. A CPU may still have
   // these tables cached until the flush, so they must not be freed before it.
@@ -395,7 +402,7 @@ static void finish_unmap(struct unmap_batch* batch) {
   while (batch->tables != 0) {
     phys_addr_t table = batch->tables;
     batch->tables = *(uint64_t*)arch_phys_to_virt(table);
-    pmm_free(table, 1);
+    budget_pmm_free(batch->budget, table, 1);
   }
 }
 
@@ -416,7 +423,7 @@ static int unmap_ext_locked(phys_addr_t root, virt_addr_t virt,
     return PAGING_ERR_NOT_MAPPED;
   }
   if (pte2 & (PTE_READ | PTE_WRITE | PTE_EXECUTE)) {
-    int result = split_leaf(&table2[idx2], 2);
+    int result = split_leaf(NULL, &table2[idx2], 2);
     if (result != PAGING_OK) {
       return result;
     }
@@ -431,7 +438,7 @@ static int unmap_ext_locked(phys_addr_t root, virt_addr_t virt,
     return PAGING_ERR_NOT_MAPPED;
   }
   if (pte1 & (PTE_READ | PTE_WRITE | PTE_EXECUTE)) {
-    int result = split_leaf(&table1[idx1], 1);
+    int result = split_leaf(NULL, &table1[idx1], 1);
     if (result != PAGING_OK) {
       return result;
     }
@@ -628,7 +635,7 @@ static int clear_entries(phys_addr_t root, virt_addr_t* virt, virt_addr_t end,
         }
         return PAGING_OK;
       }
-      int result = split_leaf(entry, level);
+      int result = split_leaf(batch->budget, entry, level);
       if (result != PAGING_OK) {
         return result;
       }
@@ -655,13 +662,14 @@ static int clear_entries(phys_addr_t root, virt_addr_t* virt, virt_addr_t end,
   return PAGING_ERR_NOT_MAPPED;
 }
 
-static int unmap_range_locked(phys_addr_t root, virt_addr_t virt, size_t size) {
+static int unmap_range_locked(phys_addr_t root, virt_addr_t virt, size_t size,
+                              struct memory_budget* budget) {
   if (!root || !size || (virt & PAGE_MASK) || (size & PAGE_MASK) ||
       size > UINTPTR_MAX - virt) {
     return PAGING_ERR_INVALID_ARG;
   }
   virt_addr_t end = virt + size;
-  struct unmap_batch batch = {0};
+  struct unmap_batch batch = {.budget = budget};
   int result = PAGING_OK;
   while (virt < end && result == PAGING_OK) {
     result = clear_entries(root, &virt, end, &batch);
@@ -671,16 +679,18 @@ static int unmap_range_locked(phys_addr_t root, virt_addr_t virt, size_t size) {
   return result;
 }
 
-int arch_paging_create_space(phys_addr_t* out_root) {
+int arch_paging_create_space(struct memory_budget* budget,
+                             phys_addr_t* out_root) {
   bool irq = spin_lock_irqsave(&paging_lock);
-  int result = create_space_locked(out_root);
+  int result = create_space_locked(budget, out_root);
   spin_unlock_irqrestore(&paging_lock, irq);
   return result;
 }
 
-void arch_paging_destroy_space(phys_addr_t root, size_t tag) {
+void arch_paging_destroy_space(phys_addr_t root, size_t tag,
+                               struct memory_budget* budget) {
   bool irq = spin_lock_irqsave(&paging_lock);
-  destroy_space_locked(root, tag);
+  destroy_space_locked(root, tag, budget);
   spin_unlock_irqrestore(&paging_lock, irq);
 }
 
@@ -692,10 +702,38 @@ int arch_paging_map(phys_addr_t root, virt_addr_t virt, phys_addr_t phys,
   return result;
 }
 
-int arch_paging_map_range(phys_addr_t root, virt_addr_t virt, phys_addr_t phys,
-                          size_t size, unsigned permissions) {
+int arch_paging_map_pages(phys_addr_t root, virt_addr_t virt,
+                          const phys_addr_t* pages, size_t count,
+                          unsigned permissions, struct memory_budget* budget) {
+  if (root == 0 || count == 0 || (virt & PAGE_MASK) != 0 ||
+      count > (UINTPTR_MAX - virt) / PAGE_SIZE) {
+    return PAGING_ERR_INVALID_ARG;
+  }
   bool irq = spin_lock_irqsave(&paging_lock);
-  int result = map_range_locked(root, virt, phys, size, permissions);
+  int result = PAGING_OK;
+  size_t done = 0;
+  while (done < count) {
+    size_t mapped;
+    result = map_leaf(budget, root, virt + done * PAGE_SIZE, pages[done],
+                      PAGE_SIZE, permissions, &mapped);
+    if (result != PAGING_OK) {
+      break;
+    }
+    ++done;
+  }
+  arch_paging_flush_all();
+  if (result != PAGING_OK && done != 0) {
+    unmap_range_locked(root, virt, done * PAGE_SIZE, budget);
+  }
+  spin_unlock_irqrestore(&paging_lock, irq);
+  return result;
+}
+
+int arch_paging_map_range(phys_addr_t root, virt_addr_t virt, phys_addr_t phys,
+                          size_t size, unsigned permissions,
+                          struct memory_budget* budget) {
+  bool irq = spin_lock_irqsave(&paging_lock);
+  int result = map_range_locked(root, virt, phys, size, permissions, budget);
   spin_unlock_irqrestore(&paging_lock, irq);
   return result;
 }
@@ -741,9 +779,10 @@ int arch_paging_set_status(phys_addr_t root, virt_addr_t virt,
   return result;
 }
 
-int arch_paging_unmap_range(phys_addr_t root, virt_addr_t virt, size_t size) {
+int arch_paging_unmap_range(phys_addr_t root, virt_addr_t virt, size_t size,
+                            struct memory_budget* budget) {
   bool irq = spin_lock_irqsave(&paging_lock);
-  int result = unmap_range_locked(root, virt, size);
+  int result = unmap_range_locked(root, virt, size, budget);
   spin_unlock_irqrestore(&paging_lock, irq);
   return result;
 }

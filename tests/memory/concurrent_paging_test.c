@@ -3,7 +3,8 @@
  -Itests/dma/include -Ikernel/include \
  -Icommon/include -Ikernel/arch/riscv64/include \
  tests/memory/concurrent_paging_test.c kernel/memory/pmm.c \
- kernel/arch/riscv64/memory/paging/paging.c common/memory.c \
+ kernel/arch/riscv64/memory/paging/paging.c \
+ kernel/memory/budget.c kernel/memory/kmem_cache.c kernel/memory/kmem_slab.c common/memory.c \
  -o /tmp/concurrent_paging_test && /tmp/concurrent_paging_test
  */
 #include <assert.h>
@@ -49,6 +50,12 @@ bool arch_cpu_has_feature(enum cpu_feature feature) {
 
 uintptr_t arch_phys_to_virt(uintptr_t phys) {
   return phys;
+}
+
+// For the parts of the allocator which this does not use.
+uintptr_t arch_virt_to_phys(uintptr_t virt) {
+  (void)virt;
+  abort();
 }
 
 void riscv64_paging_activate(phys_addr_t phys, size_t id) {
@@ -179,10 +186,10 @@ int main(void) {
                             .reserved = &reserved,
                             .reserved_count = 1};
   assert(pmm_init() == PMM_OK);
-  assert(arch_paging_create_space(&root) == PAGING_OK);
-  assert(arch_paging_create_space(&other) == PAGING_OK);
+  assert(arch_paging_create_space(NULL, &root) == PAGING_OK);
+  assert(arch_paging_create_space(NULL, &other) == PAGING_OK);
   assert(arch_paging_map_range(root, 4ULL << 30, 0, 1ULL << 30,
-                               PAGE_READ | PAGE_WRITE) == PAGING_OK);
+                               PAGE_READ | PAGE_WRITE, NULL) == PAGING_OK);
   pthread_t threads[THREADS], reader;
   assert(pthread_barrier_init(&barrier, NULL, THREADS) == 0);
   for (size_t i = 0; i < THREADS; ++i) {
@@ -202,6 +209,6 @@ int main(void) {
   assert(arch_paging_query(root, (4ULL << 30) + THREADS * 4096, &phys, NULL) ==
          PAGING_OK);
   assert(phys == THREADS * 4096);
-  arch_paging_destroy_space(other, 0);
+  arch_paging_destroy_space(other, 0, NULL);
   puts("Concurrent PMM and paging tests passed (8 writers, 1 reader).");
 }

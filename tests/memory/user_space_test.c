@@ -3,7 +3,7 @@
  cc -std=c11 -Wall -Wextra -Werror -Itests/dma/include -Itests/dma \
  -Ikernel/include -Icommon/include tests/memory/user_space_test.c \
  kernel/memory/user_space.c kernel/memory/frame.c kernel/memory/pmm.c \
- kernel/memory/kmem_cache.c common/memory.c common/rbtree.c \
+ kernel/memory/budget.c kernel/memory/kmem_cache.c kernel/memory/kmem_slab.c common/memory.c common/rbtree.c \
  -o /tmp/user_space_test && /tmp/user_space_test
  */
 #include <assert.h>
@@ -114,12 +114,12 @@ static void fragment(void) {
 
 static void test_contents(bool scattered) {
   // Dirty the memory first, to check that it is cleared.
-  struct frame_object* frame = frame_create(4);
+  struct frame_object* frame = frame_create(NULL, 4);
   static unsigned char data[4 * PAGE];
   memset(data, 0xff, sizeof(data));
   frame_write(frame, 0, data, sizeof(data));
   frame_release(frame);
-  frame = frame_create(4);
+  frame = frame_create(NULL, 4);
   size_t adjacent = 0;
   for (size_t i = 0; i < 4; ++i) {
     const unsigned char* page = (const unsigned char*)page_phys(frame, i);
@@ -142,7 +142,7 @@ static void test_contents(bool scattered) {
 }
 
 static void test_views(void) {
-  struct frame_object* frame = frame_create(4);
+  struct frame_object* frame = frame_create(NULL, 4);
   struct frame_view view;
   struct frame_view inner;
   assert(frame_view_slice(whole(frame), PAGE, MAP_TO_END, &view));
@@ -166,7 +166,7 @@ static void test_views(void) {
 
 static void test_mapping_failure(struct user_space* space) {
   // A failure part-way through leaves nothing mapped.
-  struct frame_object* frame = frame_create(3);
+  struct frame_object* frame = frame_create(NULL, 3);
   uintptr_t phys = page_phys(frame, 0);
   map_budget = 2;
   assert(user_space_map_frame(space, VADDR, whole(frame), 0, NULL) ==
@@ -183,7 +183,7 @@ static void test_mapping_failure(struct user_space* space) {
 // Compare random operations with a list of what should be mapped.
 static void test_random(void) {
   struct user_space space;
-  assert(user_space_create(&space) == VMM_OK);
+  assert(user_space_create(&space, NULL) == VMM_OK);
   test_mapping_failure(&space);
   struct frame_object* frames[FRAMES] = {0};
   size_t counts[FRAMES] = {0};
@@ -200,7 +200,7 @@ static void test_random(void) {
     int action = rand() % 4;
     if (action == 0 && !held[i] && mapped[i] == 0) {
       counts[i] = 1 + (size_t)rand() % 4;
-      frames[i] = frame_create(counts[i]);
+      frames[i] = frame_create(NULL, counts[i]);
       assert(frames[i] != NULL);
       for (size_t p = 0; p < counts[i]; ++p) {
         pages[i][p] = page_phys(frames[i], p);
@@ -339,7 +339,7 @@ static void test_picking(void) {
   static const uintptr_t centres[] = {AREA_START, AREA_START + LARGE, AREA_END,
                                       AREA_START + (20UL << 30)};
   struct user_space space;
-  assert(user_space_create(&space) == VMM_OK);
+  assert(user_space_create(&space, NULL) == VMM_OK);
   ignore_table = true;
   uintptr_t mapped;
   assert(user_space_map_range(&space, VADDR_ANY, 0, AREA_END - AREA_START, 0,
@@ -389,7 +389,7 @@ static void test_picking(void) {
 int main(void) {
   assert(pmm_init() == PMM_OK);
   assert(init_frames() == 0 && init_user_spaces() == 0);
-  assert(frame_create(0) == NULL && frame_create(SIZE_MAX) == NULL);
+  assert(frame_create(NULL, 0) == NULL && frame_create(NULL, SIZE_MAX) == NULL);
   srand(1);
   test_picking();
   // Let the caches take what they need, to count the rest.
@@ -399,7 +399,7 @@ int main(void) {
       fragment();
     }
     size_t before = pmm_free_count();
-    assert(frame_create(before + 1) == NULL);
+    assert(frame_create(NULL, before + 1) == NULL);
     test_contents(scattered);
     test_views();
     test_random();

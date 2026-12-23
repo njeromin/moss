@@ -2,7 +2,7 @@
  cc -std=c11 -Wall -Wextra -Werror -Ikernel/include -Icommon/include \
  -Itests/dma/include tests/dma/iommu_test.c kernel/dma/dma.c \
  kernel/dma/iova.c kernel/dma/frame.c kernel/iommu/iommu.c \
- kernel/memory/frame.c kernel/memory/pmm.c kernel/memory/kmem_cache.c \
+ kernel/memory/frame.c kernel/memory/pmm.c kernel/memory/budget.c kernel/memory/kmem_cache.c kernel/memory/kmem_slab.c \
  common/memory.c -o /tmp/dma_iommu_test && /tmp/dma_iommu_test
  */
 #include <assert.h>
@@ -36,7 +36,9 @@ static struct {
 } fake = {.map_budget = -1};
 
 static enum iommu_result fake_domain_create(struct iommu* iommu,
+                                            struct memory_budget* budget,
                                             struct iommu_domain** out) {
+  (void)budget;
   (void)iommu;
   assert(!fake.domain_live);
   fake.domain_live = true;
@@ -170,11 +172,11 @@ static void test_scattered(struct dma_device_config* config) {
   struct dma_ctx* ctx;
   struct dma_frame* mapping;
   assert(dma_ctx_create(config, &ctx) == DMA_OK);
-  struct frame_object* frame = frame_create(5);
+  struct frame_object* frame = frame_create(NULL, 5);
   assert(page_phys(frame, 1) != page_phys(frame, 0) + 4096);
   const struct frame_view middle = {
       .frame = frame, .offset = 4096, .size = 3 * 4096};
-  assert(dma_frame_map(ctx, middle, DMA_FROM_DEVICE, &mapping) == DMA_OK);
+  assert(dma_frame_map(NULL, ctx, middle, DMA_FROM_DEVICE, &mapping) == DMA_OK);
   size_t first = dma_frame_device_addr(mapping) / 4096;
   assert(mapped_pages() == 3);
   for (size_t i = 0; i < 3; ++i) {
@@ -186,13 +188,13 @@ static void test_scattered(struct dma_device_config* config) {
 
   // Failing between two parts undoes the first.
   fake.map_budget = 2;
-  assert(dma_frame_map(ctx, middle, DMA_TO_DEVICE, &mapping) ==
+  assert(dma_frame_map(NULL, ctx, middle, DMA_TO_DEVICE, &mapping) ==
          DMA_ERROR_NO_MEMORY);
   assert(mapped_pages() == 0 && frame->references == 1);
   // If that is not possible, the memory is leaked.
   fake.map_budget = 2;
   fake.fail_unmap = true;
-  assert(dma_frame_map(ctx, middle, DMA_TO_DEVICE, &mapping) ==
+  assert(dma_frame_map(NULL, ctx, middle, DMA_TO_DEVICE, &mapping) ==
          DMA_ERROR_INTERNAL);
   fake.map_budget = -1;
   fake.fail_unmap = false;
@@ -211,11 +213,11 @@ static void test_scattered(struct dma_device_config* config) {
       .range_count = 1,
   };
   assert(dma_ctx_create(&direct, &ctx) == DMA_OK);
-  assert(dma_frame_map(ctx, middle, DMA_TO_DEVICE, &mapping) ==
+  assert(dma_frame_map(NULL, ctx, middle, DMA_TO_DEVICE, &mapping) ==
          DMA_ERROR_NOT_ADDRESSABLE);
   const struct frame_view last = {
       .frame = frame, .offset = 4 * 4096, .size = 4096};
-  assert(dma_frame_map(ctx, last, DMA_TO_DEVICE, &mapping) == DMA_OK);
+  assert(dma_frame_map(NULL, ctx, last, DMA_TO_DEVICE, &mapping) == DMA_OK);
   assert(dma_frame_device_addr(mapping) == page_phys(frame, 4));
   dma_frame_release(mapping);
   dma_ctx_release(ctx);
@@ -360,10 +362,11 @@ int main(void) {
   // A device keeps the memory and the context it was given alive.
   assert(init_frames() == 0 && init_dma_frames() == 0);
   assert(dma_ctx_create(&config, &ctx) == DMA_OK);
-  struct frame_object* frame = frame_create(2);
+  struct frame_object* frame = frame_create(NULL, 2);
   struct dma_frame* shared;
   phys = page_phys(frame, 0);
-  assert(dma_frame_map(ctx, whole(frame), DMA_TO_DEVICE, &shared) == DMA_OK);
+  assert(dma_frame_map(NULL, ctx, whole(frame), DMA_TO_DEVICE, &shared) ==
+         DMA_OK);
   assert(fake.phys[1] == phys && fake.permissions[1] == IOMMU_READ);
   assert(dma_frame_device_addr(shared) == 0x1000 && mapped_pages() == 2);
   dma_ctx_release(ctx);
@@ -376,13 +379,13 @@ int main(void) {
 
   // It is not reused if the device may still be able to reach it.
   assert(dma_ctx_create(&config, &ctx) == DMA_OK);
-  frame = frame_create(2);
+  frame = frame_create(NULL, 2);
   fake.map_budget = 1;
-  assert(dma_frame_map(ctx, whole(frame), DMA_BIDIRECTIONAL, &shared) ==
+  assert(dma_frame_map(NULL, ctx, whole(frame), DMA_BIDIRECTIONAL, &shared) ==
          DMA_ERROR_NO_MEMORY);
   fake.map_budget = -1;
   assert(frame->references == 1 && mapped_pages() == 0);
-  assert(dma_frame_map(ctx, whole(frame), DMA_BIDIRECTIONAL, &shared) ==
+  assert(dma_frame_map(NULL, ctx, whole(frame), DMA_BIDIRECTIONAL, &shared) ==
          DMA_OK);
   phys = page_phys(frame, 0);
   frame_release(frame);

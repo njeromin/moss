@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <common/syscall.h>
+#include <memory/user_space.h>
 #include <sync/spinlock.h>
 #include <ipc/notification.h>
 #include <proc/capabilities.h>
@@ -15,6 +16,7 @@
 struct channel;
 
 struct channel_message {
+  struct memory_budget* budget;  // Of the sender.
   struct channel_message* next;
   size_t num_bytes;
   size_t num_caps;
@@ -40,8 +42,9 @@ struct channel_endpoint {
 };
 
 // Both ends share a lock and are freed together, so either end may be used
-// whenever the other is open.
+// whenever the other is open. The lock is taken before that of a user space.
 struct channel {
+  struct memory_budget* budget;
   struct spinlock lock;
   struct channel_endpoint ends[2];
 };
@@ -50,7 +53,8 @@ struct channel {
 int init_channels(void);
 
 // Create an interconnected endpoint pair. The caller owns a reference to each.
-int channel_create_pair(struct channel_endpoint** out_ep0,
+int channel_create_pair(struct memory_budget* budget,
+                        struct channel_endpoint** out_ep0,
                         struct channel_endpoint** out_ep1);
 
 void channel_endpoint_retain(struct channel_endpoint* ep);
@@ -59,16 +63,19 @@ void channel_endpoint_retain(struct channel_endpoint* ep);
 void channel_endpoint_release(struct channel_endpoint* ep);
 
 // Write message and transfer capabilities to peer. The capabilities still belong
-// to the caller if this fails.
-int channel_write(struct channel_endpoint* ep, const void* user_data,
-                  size_t data_len, struct capability* transferred_caps,
-                  size_t num_caps);
+// to the caller if this fails. The data is at an address in the given space,
+// whose process pays for the message until it is read.
+// An end of a channel cannot be sent to itself.
+int channel_write(struct channel_endpoint* ep, struct user_space* space,
+                  virt_addr_t user_data, size_t data_len,
+                  struct capability* transferred_caps, size_t num_caps);
 
-// Read message and retrieve transferred capabilities
-int channel_read(struct channel_endpoint* ep, void* user_buf,
-                 size_t max_buf_len, size_t* out_actual_len,
-                 struct capability* out_caps, size_t max_caps,
-                 size_t* out_actual_caps);
+// Read message and retrieve transferred capabilities. The buffer is at an address
+// in the given space. The message stays queued if this fails.
+int channel_read(struct channel_endpoint* ep, struct user_space* space,
+                 virt_addr_t user_buf, size_t max_buf_len,
+                 size_t* out_actual_len, struct capability* out_caps,
+                 size_t max_caps, size_t* out_actual_caps);
 
 // Wait for signals on an endpoint. If it returns, the caller still owns its
 // reference. If it blocks instead, it drops the reference and the system call

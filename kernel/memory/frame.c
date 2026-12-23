@@ -3,7 +3,7 @@
 #include <arch/memory/layout.h>
 #include <common/memory.h>
 #include <common/syscall.h>
-#include <memory/kmem_cache.h>
+#include <memory/budget.h>
 #include <memory/pmm.h>
 
 // Physically contiguous pages.
@@ -13,26 +13,28 @@ struct frame_run {
   struct frame_run* next;
 };
 
-static struct kmem_cache frame_cache;
-static struct kmem_cache run_cache;
+static struct budget_cache frame_cache;
+static struct budget_cache run_cache;
 
 int init_frames(void) {
-  int result =
-      kmem_cache_init(&frame_cache, "frame", sizeof(struct frame_object));
+  int result = budget_cache_init(&frame_cache, sizeof(struct frame_object));
   if (result != 0) {
     return result;
   }
-  return kmem_cache_init(&run_cache, "frame_run", sizeof(struct frame_run));
+  return budget_cache_init(&run_cache, sizeof(struct frame_run));
 }
 
 static void free_frame(struct frame_object* frame) {
+  struct memory_budget* budget = frame->budget;
+  size_t size = frame_size(frame);
   while (frame->runs != NULL) {
     struct frame_run* run = frame->runs;
     frame->runs = run->next;
     pmm_free(run->phys, run->count);
-    kmem_cache_free(&run_cache, run);
+    budget_free(budget, &run_cache, run);
   }
-  kmem_cache_free(&frame_cache, frame);
+  budget_free(budget, &frame_cache, frame);
+  memory_budget_uncharge(budget, size);
 }
 
 // Allocate the largest runs available, up to the remaining size.
@@ -41,7 +43,7 @@ static bool allocate_runs(struct frame_object* frame) {
   size_t left = frame->count;
   size_t chunk = left;
   while (left != 0) {
-    struct frame_run* run = kmem_cache_zalloc(&run_cache);
+    struct frame_run* run = budget_zalloc(frame->budget, &run_cache);
     if (run == NULL) {
       return false;
     }
@@ -50,7 +52,7 @@ static bool allocate_runs(struct frame_object* frame) {
       chunk /= 2;
     }
     if (chunk == 0) {
-      kmem_cache_free(&run_cache, run);
+      budget_free(frame->budget, &run_cache, run);
       return false;
     }
     run->count = chunk;
@@ -61,17 +63,23 @@ static bool allocate_runs(struct frame_object* frame) {
   return true;
 }
 
-struct frame_object* frame_create(size_t count) {
+struct frame_object* frame_create(struct memory_budget* budget, size_t count) {
   // Capabilities store positions as 32-bit frame numbers. Reject what cannot fit
   // before taking memory which others may need meanwhile.
   if (count == 0 || count > UINT32_MAX || count > pmm_free_count()) {
     return NULL;
   }
-  struct frame_object* frame = kmem_cache_zalloc(&frame_cache);
+  // Likewise, charge for all of the pages before taking any.
+  if (!memory_budget_charge(budget, count * PMM_FRAME_SIZE)) {
+    return NULL;
+  }
+  struct frame_object* frame = budget_zalloc(budget, &frame_cache);
   if (frame == NULL) {
+    memory_budget_uncharge(budget, count * PMM_FRAME_SIZE);
     return NULL;
   }
   frame->references = 1;
+  frame->budget = budget;
   frame->count = count;
   if (!allocate_runs(frame)) {
     free_frame(frame);

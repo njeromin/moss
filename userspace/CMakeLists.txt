@@ -35,6 +35,7 @@ target_link_libraries(userspace_options INTERFACE common)
 
 add_library(libc STATIC
     libc/src/log.c
+    libc/src/malloc.c
     libc/src/memory_range.c
     libc/src/string.c
     libc/src/memory.c
@@ -82,6 +83,7 @@ add_subdirectory(libblk)
 add_subdirectory(services/initd)
 add_subdirectory(services/ext2d)
 add_subdirectory(services/pcid)
+add_subdirectory(services/testchild)
 add_subdirectory(services/virtioblkd)
 
 # List of user-space programmes to package into the CPIO newc archive.
@@ -91,6 +93,7 @@ set(USERSPACE_PROGRAMS
     initd
     ext2d
     pcid
+    testchild
     virtioblkd
 )
 

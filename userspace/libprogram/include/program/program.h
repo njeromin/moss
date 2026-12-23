@@ -13,8 +13,10 @@ struct program {
 
 // These return a syscall error code.
 
-// Load a static ELF executable into a new process.
-int program_load(const void* elf, size_t elf_size, struct program* out);
+// Load a static ELF executable into a new process, with these limits in bytes. The
+// caller pays for the program itself, and the process for all that it does.
+int program_load(const void* elf, size_t elf_size, size_t reserved,
+                 size_t limit, struct program* out);
 
 // Copy a capability into a slot of the program, with the same rights.
 int program_grant(const struct program* program, uint32_t slot,

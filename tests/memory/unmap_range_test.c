@@ -3,7 +3,8 @@
  cc -std=gnu11 -O2 -Wall -Wextra -Werror -Itests/dma/include \
  -Ikernel/include -Icommon/include \
  -Ikernel/arch/riscv64/include tests/memory/unmap_range_test.c \
- kernel/arch/riscv64/memory/paging/paging.c common/memory.c \
+ kernel/arch/riscv64/memory/paging/paging.c \
+ kernel/memory/budget.c kernel/memory/kmem_cache.c kernel/memory/kmem_slab.c common/memory.c \
  -o /tmp/unmap_range_test && /tmp/unmap_range_test
  */
 #include <assert.h>
@@ -140,6 +141,16 @@ uintptr_t arch_phys_to_virt(uintptr_t phys) {
   return phys;
 }
 
+// For the parts of the allocators which this does not use.
+size_t pmm_free_count(void) {
+  abort();
+}
+
+uintptr_t arch_virt_to_phys(uintptr_t virt) {
+  (void)virt;
+  abort();
+}
+
 void kpanic(const char* format, ...) {
   puts(format);
   abort();
@@ -179,9 +190,9 @@ static void random_test(void) {
     // Identity mapping lets aligned ranges use large leaves.
     int result = map ? arch_paging_map_range(root, WINDOW + first * 4096,
                                              WINDOW + first * 4096,
-                                             count * 4096, PAGE_READ)
+                                             count * 4096, PAGE_READ, NULL)
                      : arch_paging_unmap_range(root, WINDOW + first * 4096,
-                                               count * 4096);
+                                               count * 4096, NULL);
     assert(result == expected);
     // One for the range, and one for splitting a large leaf at each end.
     assert(flush_count - flushes <= 3);
@@ -192,35 +203,57 @@ static void random_test(void) {
 int main(void) {
   // The first space is the kernel's; keep a user one.
   uintptr_t kernel;
-  assert(arch_paging_create_space(&kernel) == PAGING_OK);
+  assert(arch_paging_create_space(NULL, &kernel) == PAGING_OK);
   root = kernel;
-  assert(arch_paging_create_space(&root) == PAGING_OK);
+  assert(arch_paging_create_space(NULL, &root) == PAGING_OK);
   arch_paging_flush_all();
   size_t empty = used_count;
 
   // Large leaves inside the range are cleared whole, and unaligned ends split.
-  assert(arch_paging_map_range(root, 4 * GIB, 4 * GIB, 2 * GIB, PAGE_READ) ==
-         PAGING_OK);
+  assert(arch_paging_map_range(root, 4 * GIB, 4 * GIB, 2 * GIB, PAGE_READ,
+                               NULL) == PAGING_OK);
   size_t flushes = flush_count;
-  assert(arch_paging_unmap_range(root, 4 * GIB, GIB) == PAGING_OK);
+  assert(arch_paging_unmap_range(root, 4 * GIB, GIB, NULL) == PAGING_OK);
   assert(flush_count == flushes + 1 && used_count == empty);
-  assert(arch_paging_unmap_range(root, 5 * GIB, GIB - 4096) == PAGING_OK);
+  assert(arch_paging_unmap_range(root, 5 * GIB, GIB - 4096, NULL) == PAGING_OK);
   uintptr_t phys;
   assert(arch_paging_query(root, 6 * GIB - 4096, &phys, NULL) == PAGING_OK);
   assert(phys == 6 * GIB - 4096);
-  assert(arch_paging_unmap_range(root, 6 * GIB - 4096, 4096) == PAGING_OK);
+  assert(arch_paging_unmap_range(root, 6 * GIB - 4096, 4096, NULL) ==
+         PAGING_OK);
   assert(used_count == empty);
 
   // Many small pages need one flush, and no table is left behind.
-  assert(arch_paging_map_range(root, 4 * GIB, 4096, 256 * MIB, PAGE_READ) ==
-         PAGING_OK);
+  assert(arch_paging_map_range(root, 4 * GIB, 4096, 256 * MIB, PAGE_READ,
+                               NULL) == PAGING_OK);
   flushes = flush_count;
-  assert(arch_paging_unmap_range(root, 4 * GIB, 256 * MIB) == PAGING_OK);
+  assert(arch_paging_unmap_range(root, 4 * GIB, 256 * MIB, NULL) == PAGING_OK);
   assert(flush_count == flushes + 1 && used_count == empty);
 
   // Nothing is flushed if nothing was unmapped.
-  assert(arch_paging_unmap_range(root, 4 * GIB, 4096) == PAGING_ERR_NOT_MAPPED);
+  assert(arch_paging_unmap_range(root, 4 * GIB, 4096, NULL) ==
+         PAGING_ERR_NOT_MAPPED);
   assert(flush_count == flushes + 1);
+
+  // Separate pages take one flush, and stay unmapped if one of them cannot be.
+  const uintptr_t pages[4] = {9 * GIB, 7 * GIB, 8 * GIB + 4096, 4096};
+  const uintptr_t at = 4 * GIB + 2 * MIB - 8192;
+  flushes = flush_count;
+  assert(arch_paging_map_pages(root, at, pages, 4, PAGE_READ, NULL) ==
+         PAGING_OK);
+  assert(flush_count == flushes + 1);
+  for (size_t i = 0; i < 4; ++i) {
+    assert(arch_paging_query(root, at + i * 4096, &phys, NULL) == PAGING_OK);
+    assert(phys == pages[i]);
+  }
+  assert(arch_paging_map_pages(root, at - 8192, pages, 4, PAGE_READ, NULL) ==
+         PAGING_ERR_ALREADY_MAPPED);
+  assert(arch_paging_query(root, at - 8192, &phys, NULL) ==
+         PAGING_ERR_NOT_MAPPED);
+  assert(arch_paging_query(root, at - 4096, &phys, NULL) ==
+         PAGING_ERR_NOT_MAPPED);
+  assert(arch_paging_unmap_range(root, at, 4 * 4096, NULL) == PAGING_OK);
+  assert(used_count == empty);
 
   random_test();
   for (size_t i = 0; i < WINDOW_PAGES; ++i) {

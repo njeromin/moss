@@ -3,20 +3,20 @@
 #include <arch/memory/layout.h>
 #include <arch/memory/paging.h>
 #include <common/memory.h>
-#include <memory/kmem_cache.h>
+#include <memory/budget.h>
 #include <memory/pmm.h>
+#include <memory/user_copy.h>
 
-static struct kmem_cache channel_cache;
-static struct kmem_cache message_cache;
+static struct budget_cache channel_cache;
+static struct budget_cache message_cache;
 
 int init_channels(void) {
-  int err = kmem_cache_init(&channel_cache, "channel", sizeof(struct channel));
+  int err = budget_cache_init(&channel_cache, sizeof(struct channel));
   if (err != 0) {
     return err;
   }
-  return kmem_cache_init(&message_cache, "channel_message",
-                         sizeof(struct channel_message) +
-                             CHANNEL_INLINE_MESSAGE_BYTES);
+  return budget_cache_init(&message_cache, sizeof(struct channel_message) +
+                                               CHANNEL_INLINE_MESSAGE_BYTES);
 }
 
 static struct channel_endpoint* peer_of(struct channel_endpoint* ep) {
@@ -31,9 +31,9 @@ static bool is_open(const struct channel_endpoint* ep) {
 // Free a message's memory, but not the capabilities in it.
 static void free_message(struct channel_message* msg) {
   if (msg->is_external) {
-    pmm_free(arch_virt_to_phys((virt_addr_t)msg->data), 1);
+    budget_pmm_free(msg->budget, arch_virt_to_phys((virt_addr_t)msg->data), 1);
   }
-  kmem_cache_free(&message_cache, msg);
+  budget_free(msg->budget, &message_cache, msg);
 }
 
 // Report signals which have just become active. Call with the channel locked.
@@ -45,15 +45,17 @@ static void raise_signals(struct channel_endpoint* ep, uint32_t signals) {
   }
 }
 
-int channel_create_pair(struct channel_endpoint** out_ep0,
+int channel_create_pair(struct memory_budget* budget,
+                        struct channel_endpoint** out_ep0,
                         struct channel_endpoint** out_ep1) {
   if (out_ep0 == NULL || out_ep1 == NULL) {
     return SYS_ERR_INVALID_ARG;
   }
-  struct channel* channel = kmem_cache_zalloc(&channel_cache);
+  struct channel* channel = budget_zalloc(budget, &channel_cache);
   if (channel == NULL) {
     return SYS_ERR_NO_MEM;
   }
+  channel->budget = budget;
   spinlock_init(&channel->lock);
   for (size_t i = 0; i < 2; ++i) {
     channel->ends[i].channel = channel;
@@ -96,7 +98,7 @@ static struct channel_message* drop_reference(struct channel_endpoint* ep) {
     notification_release(notification);
   }
   if (last) {
-    kmem_cache_free(&channel_cache, channel);
+    budget_free(channel->budget, &channel_cache, channel);
   }
   return messages;
 }
@@ -127,33 +129,46 @@ void channel_endpoint_release(struct channel_endpoint* ep) {
   }
 }
 
-int channel_write(struct channel_endpoint* ep, const void* user_data,
-                  size_t data_len, struct capability* transferred_caps,
-                  size_t num_caps) {
+int channel_write(struct channel_endpoint* ep, struct user_space* space,
+                  virt_addr_t user_data, size_t data_len,
+                  struct capability* transferred_caps, size_t num_caps) {
   if (ep == NULL || data_len > CHANNEL_MAX_MESSAGE_BYTES ||
       num_caps > CHANNEL_MAX_MESSAGE_CAPS ||
-      (data_len > 0 && user_data == NULL) ||
       (num_caps > 0 && transferred_caps == NULL)) {
     return SYS_ERR_INVALID_ARG;
   }
 
-  struct channel_message* msg = kmem_cache_zalloc(&message_cache);
+  struct channel_endpoint* peer = peer_of(ep);
+  for (size_t i = 0; i < num_caps; ++i) {
+    // The unread message would keep the end which it is queued on open forever.
+    if (transferred_caps[i].type == CAP_TYPE_CHANNEL &&
+        transferred_caps[i].object == peer) {
+      return SYS_ERR_INVALID_ARG;
+    }
+  }
+
+  struct memory_budget* budget = space->vmm.budget;
+  struct channel_message* msg = budget_zalloc(budget, &message_cache);
   if (msg == NULL) {
     return SYS_ERR_NO_MEM;
   }
+  msg->budget = budget;
   if (data_len > 0) {
     if (data_len <= CHANNEL_INLINE_MESSAGE_BYTES) {
       msg->data = (uint8_t*)(msg + 1);
     } else {
       uintptr_t phys = 0;
-      if (pmm_alloc(1, &phys) != PMM_OK) {
+      if (budget_pmm_alloc(budget, 1, &phys) != PMM_OK) {
         free_message(msg);
         return SYS_ERR_NO_MEM;
       }
       msg->data = (uint8_t*)arch_phys_to_virt(phys);
       msg->is_external = true;
     }
-    memory_copy(msg->data, user_data, data_len);
+    if (!copy_from_user(space, msg->data, user_data, data_len)) {
+      free_message(msg);
+      return SYS_ERR_INVALID_ARG;
+    }
     msg->num_bytes = data_len;
   }
   msg->num_caps = num_caps;
@@ -162,7 +177,6 @@ int channel_write(struct channel_endpoint* ep, const void* user_data,
   }
 
   struct channel* channel = ep->channel;
-  struct channel_endpoint* peer = peer_of(ep);
   bool irq = spin_lock_irqsave(&channel->lock);
   int result = !is_open(peer) ? SYS_ERR_PEER_CLOSED
                : peer->message_count >= CHANNEL_MAX_QUEUE_DEPTH
@@ -188,12 +202,11 @@ int channel_write(struct channel_endpoint* ep, const void* user_data,
   return result;
 }
 
-int channel_read(struct channel_endpoint* ep, void* user_buf,
-                 size_t max_buf_len, size_t* out_actual_len,
-                 struct capability* out_caps, size_t max_caps,
-                 size_t* out_actual_caps) {
+int channel_read(struct channel_endpoint* ep, struct user_space* space,
+                 virt_addr_t user_buf, size_t max_buf_len,
+                 size_t* out_actual_len, struct capability* out_caps,
+                 size_t max_caps, size_t* out_actual_caps) {
   if (ep == NULL || out_actual_len == NULL || out_actual_caps == NULL ||
-      (max_buf_len > 0 && user_buf == NULL) ||
       (max_caps > 0 && out_caps == NULL)) {
     return SYS_ERR_INVALID_ARG;
   }
@@ -213,6 +226,10 @@ int channel_read(struct channel_endpoint* ep, void* user_buf,
     spin_unlock_irqrestore(&channel->lock, irq);
     return SYS_ERR_BUFFER_TOO_SMALL;
   }
+  if (!copy_to_user(space, user_buf, msg->data, msg->num_bytes)) {
+    spin_unlock_irqrestore(&channel->lock, irq);
+    return SYS_ERR_INVALID_ARG;
+  }
 
   ep->msg_head = msg->next;
   if (ep->msg_head == NULL) {
@@ -224,9 +241,6 @@ int channel_read(struct channel_endpoint* ep, void* user_buf,
   }
   spin_unlock_irqrestore(&channel->lock, irq);
 
-  if (msg->num_bytes > 0) {
-    memory_copy(user_buf, msg->data, msg->num_bytes);
-  }
   for (size_t i = 0; i < msg->num_caps; i++) {
     out_caps[i] = msg->caps[i];
   }

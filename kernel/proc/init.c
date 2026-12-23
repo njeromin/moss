@@ -1,5 +1,6 @@
 #include <proc/init.h>
 
+#include <memory/budget.h>
 #include <memory/frame.h>
 #include <memory/user_space.h>
 #include <dma/frame.h>
@@ -9,7 +10,8 @@
 #include "core/panic.h"
 
 void init_proc_system() {
-  if (init_frames() != 0 || init_user_spaces() != 0 || init_dma_frames() != 0) {
+  if (init_memory_budgets() != 0 || init_frames() != 0 ||
+      init_user_spaces() != 0 || init_dma_frames() != 0) {
     kpanic("Failed to initialise user memory.");
   }
 

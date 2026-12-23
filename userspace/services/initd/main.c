@@ -8,14 +8,22 @@
 #include <blk/client.h>
 #include <pci/devices.h>
 #include <program/program.h>
+#include "affinity_test.h"
 #include "blk_test.h"
 #include "dma_test.h"
 #include "filesystem.h"
 #include "ipc_test.h"
 #include "irq_test.h"
+#include "limits_test.h"
+#include "malloc_test.h"
 #include "memory_test.h"
+#include "process_test.h"
 #include "program_test.h"
 #include "self_test.h"
+
+// Enough for one driver. Others count towards it as well.
+#define PCID_MEMORY_RESERVED (1024 * 1024)
+#define PCID_MEMORY_LIMIT (64 * 1024 * 1024)
 
 struct initramfs {
   const void* data;
@@ -62,7 +70,8 @@ static int grant_pcid(const struct program* pcid, const void* dtb,
 static int start_pcid(const struct cpio_file* file, const void* dtb,
                       uint32_t devices) {
   struct program pcid;
-  int err = program_load(file->data, file->size, &pcid);
+  int err = program_load(file->data, file->size, PCID_MEMORY_RESERVED,
+                         PCID_MEMORY_LIMIT, &pcid);
   if (err != SYS_OK) {
     return err;
   }
@@ -140,6 +149,18 @@ int main(void) {
     log_line("initd: IPC test failed at step %u", (unsigned)failed_step);
     return failed_step;
   }
+  failed_step = affinity_test();
+  if (failed_step != 0) {
+    log_line("initd: affinity test failed at step %u", (unsigned)failed_step);
+    return failed_step;
+  }
+  log_line("initd: affinity test passed");
+  failed_step = malloc_test();
+  if (failed_step != 0) {
+    log_line("initd: malloc test failed at step %u", (unsigned)failed_step);
+    return failed_step;
+  }
+  log_line("initd: malloc test passed");
   failed_step = dma_test();
   if (failed_step != 0) {
     log_line("initd: DMA test failed at step %u", (unsigned)failed_step);
@@ -182,6 +203,23 @@ int main(void) {
     return failed_step;
   }
   log_line("initd: program test passed");
+  struct cpio_file testchild;
+  if (cpio_find(initramfs.data, initramfs.size, "testchild", &testchild) != 0) {
+    log_line("initd: cannot find testchild");
+    return 1;
+  }
+  failed_step = limits_test(testchild.data, testchild.size);
+  if (failed_step != 0) {
+    log_line("initd: limits test failed at step %u", (unsigned)failed_step);
+    return failed_step;
+  }
+  log_line("initd: limits test passed");
+  failed_step = process_test(testchild.data, testchild.size);
+  if (failed_step != 0) {
+    log_line("initd: process test failed at step %u", (unsigned)failed_step);
+    return failed_step;
+  }
+  log_line("initd: process test passed");
 
   // Machines without PCI have no configuration space capability.
   if (sys_memory_range_info(CAP_SLOT_PCI_CONFIG, MEMORY_RANGE_SIZE, NULL) ==

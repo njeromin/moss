@@ -2,6 +2,7 @@
 
 #include <arch/memory/layout.h>
 #include <common/memory.h>
+#include <memory/budget.h>
 #include <memory/frame.h>
 #include <memory/kmem_cache.h>
 #include <memory/pmm.h>
@@ -17,6 +18,8 @@ struct dma_ctx {
   // Direct contexts, where domain is NULL.
   struct dma_range* ranges;
   size_t range_count;
+
+  struct memory_budget* budget;
 
   // IOMMU contexts.
   struct iommu_domain* domain;
@@ -44,6 +47,7 @@ struct dma_buffer {
 };
 
 struct dma_mapping {
+  struct memory_budget* budget;
   struct dma_ctx* ctx;
   dma_addr_t device_addr;
   size_t size;
@@ -52,9 +56,9 @@ struct dma_mapping {
 
 static struct spinlock cache_init_lock = SPINLOCK_INIT;
 static bool caches_ready;
-static struct kmem_cache ctx_cache;
+static struct budget_cache ctx_cache;
 static struct kmem_cache buffer_cache;
-static struct kmem_cache mapping_cache;
+static struct budget_cache mapping_cache;
 
 static bool is_power_of_two(size_t value) {
   return value != 0 && (value & (value - 1)) == 0;
@@ -87,11 +91,10 @@ static bool ranges_valid(const struct dma_range* ranges, size_t count) {
 static bool init_caches(void) {
   bool irq = spin_lock_irqsave(&cache_init_lock);
   if (!caches_ready) {
-    if (kmem_cache_init(&ctx_cache, "dma_ctx", sizeof(struct dma_ctx)) != 0 ||
+    if (budget_cache_init(&ctx_cache, sizeof(struct dma_ctx)) != 0 ||
         kmem_cache_init(&buffer_cache, "dma_buffer",
                         sizeof(struct dma_buffer)) != 0 ||
-        kmem_cache_init(&mapping_cache, "dma_mapping",
-                        sizeof(struct dma_mapping)) != 0) {
+        budget_cache_init(&mapping_cache, sizeof(struct dma_mapping)) != 0) {
       spin_unlock_irqrestore(&cache_init_lock, irq);
       return false;
     }
@@ -188,21 +191,19 @@ static enum dma_result ctx_alloc_table(struct dma_ctx* ctx, size_t count,
     return DMA_ERROR_INVALID_INPUT;
   }
   size_t frames = (count * item_size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-  if (frames != 0 && pmm_alloc(frames, &ctx->table_phys) != PMM_OK) {
+  if (frames != 0 &&
+      budget_pmm_alloc(ctx->budget, frames, &ctx->table_phys) != PMM_OK) {
     return DMA_ERROR_NO_MEMORY;
   }
   ctx->table_frames = frames;
   return DMA_OK;
 }
 
-static enum dma_result ctx_free_table(struct dma_ctx* ctx) {
+static void ctx_free_table(struct dma_ctx* ctx) {
   if (ctx->table_frames != 0) {
-    if (pmm_free(ctx->table_phys, ctx->table_frames) != PMM_OK) {
-      return DMA_ERROR_INTERNAL;
-    }
+    budget_pmm_free(ctx->budget, ctx->table_phys, ctx->table_frames);
     ctx->table_frames = 0;
   }
-  return DMA_OK;
 }
 
 static enum dma_result init_direct(struct dma_ctx* ctx,
@@ -257,7 +258,8 @@ static enum dma_result init_iommu(struct dma_ctx* ctx,
   }
 
   struct iommu_domain* domain;
-  enum iommu_result iommu_res = iommu_domain_create(iommu, &domain);
+  enum iommu_result iommu_res =
+      iommu_domain_create(iommu, ctx->budget, &domain);
   if (iommu_res == IOMMU_OK) {
     iommu_res = iommu_attach(domain, config->iommu->id);
     if (iommu_res != IOMMU_OK) {
@@ -284,10 +286,11 @@ enum dma_result dma_ctx_create(const struct dma_device_config* config,
     return DMA_ERROR_INTERNAL;
   }
 
-  struct dma_ctx* ctx = kmem_cache_zalloc(&ctx_cache);
+  struct dma_ctx* ctx = budget_zalloc(config->budget, &ctx_cache);
   if (ctx == NULL) {
     return DMA_ERROR_NO_MEMORY;
   }
+  ctx->budget = config->budget;
   ctx->address_mask = config->address_mask;
   ctx->coherent = config->coherent;
   ctx->references = 1;
@@ -295,7 +298,7 @@ enum dma_result dma_ctx_create(const struct dma_device_config* config,
   enum dma_result result = config->iommu != NULL ? init_iommu(ctx, config)
                                                  : init_direct(ctx, config);
   if (result != DMA_OK) {
-    kmem_cache_free(&ctx_cache, ctx);
+    budget_free(config->budget, &ctx_cache, ctx);
     return result;
   }
   *out = ctx;
@@ -312,10 +315,9 @@ static enum dma_result ctx_teardown(struct dma_ctx* ctx) {
     iommu_domain_destroy(ctx->domain);
     ctx->domain = NULL;
   }
-  if (ctx_free_table(ctx) != DMA_OK || kmem_cache_free(&ctx_cache, ctx) != 0) {
-    return DMA_ERROR_INTERNAL;
-  }
-  return DMA_OK;
+  ctx_free_table(ctx);
+  return budget_free(ctx->budget, &ctx_cache, ctx) == 0 ? DMA_OK
+                                                        : DMA_ERROR_INTERNAL;
 }
 
 enum dma_result dma_ctx_destroy(struct dma_ctx* ctx) {
@@ -564,10 +566,11 @@ static bool direction_valid(enum dma_direction direction) {
 }
 
 // Reserve device addresses for memory starting at an offset into a page.
-static enum dma_result create_iommu_mapping(struct dma_ctx* ctx, size_t offset,
+static enum dma_result create_iommu_mapping(struct memory_budget* budget,
+                                            struct dma_ctx* ctx, size_t offset,
                                             size_t size,
                                             struct dma_mapping** out) {
-  struct dma_mapping* mapping = kmem_cache_zalloc(&mapping_cache);
+  struct dma_mapping* mapping = budget_zalloc(budget, &mapping_cache);
   if (mapping == NULL) {
     return DMA_ERROR_NO_MEMORY;
   }
@@ -575,9 +578,10 @@ static enum dma_result create_iommu_mapping(struct dma_ctx* ctx, size_t offset,
       ctx_alloc_iova(ctx, align_up(offset + size, PMM_FRAME_SIZE),
                      PMM_FRAME_SIZE, &mapping->iova);
   if (result != DMA_OK) {
-    kmem_cache_free(&mapping_cache, mapping);
+    budget_free(budget, &mapping_cache, mapping);
     return result;
   }
+  mapping->budget = budget;
   mapping->ctx = ctx;
   mapping->device_addr = mapping->iova.start + offset;
   mapping->size = size;
@@ -605,7 +609,7 @@ static enum dma_result map_iommu(struct dma_ctx* ctx,
   }
   struct dma_mapping* mapping;
   enum dma_result result =
-      create_iommu_mapping(ctx, offset, memory->size, &mapping);
+      create_iommu_mapping(NULL, ctx, offset, memory->size, &mapping);
   if (result != DMA_OK) {
     return result;
   }
@@ -618,16 +622,18 @@ static enum dma_result map_iommu(struct dma_ctx* ctx,
   return DMA_OK;
 }
 
-static enum dma_result map_direct(struct dma_ctx* ctx, uintptr_t phys,
+static enum dma_result map_direct(struct memory_budget* budget,
+                                  struct dma_ctx* ctx, uintptr_t phys,
                                   size_t size, struct dma_mapping** out) {
   dma_addr_t addr;
   if (!direct_address(ctx, phys, size, &addr)) {
     return DMA_ERROR_NOT_ADDRESSABLE;
   }
-  struct dma_mapping* mapping = kmem_cache_zalloc(&mapping_cache);
+  struct dma_mapping* mapping = budget_zalloc(budget, &mapping_cache);
   if (mapping == NULL) {
     return DMA_ERROR_NO_MEMORY;
   }
+  mapping->budget = budget;
   mapping->ctx = ctx;
   mapping->device_addr = addr;
   mapping->size = size;
@@ -655,10 +661,10 @@ enum dma_result dma_map(struct dma_ctx* ctx, const struct dma_memory* memory,
   if (!memory_contiguous(memory, &phys)) {
     return DMA_ERROR_NOT_ADDRESSABLE;
   }
-  return map_direct(ctx, phys, memory->size, out);
+  return map_direct(NULL, ctx, phys, memory->size, out);
 }
 
-enum dma_result dma_map_frame(struct dma_ctx* ctx,
+enum dma_result dma_map_frame(struct memory_budget* budget, struct dma_ctx* ctx,
                               const struct frame_view* view,
                               enum dma_direction direction,
                               struct dma_mapping** out) {
@@ -676,12 +682,13 @@ enum dma_result dma_map_frame(struct dma_ctx* ctx,
   size_t part;
   if (ctx->domain == NULL) {
     part = frame_next(&cursor, &phys);
-    return part == view->size ? map_direct(ctx, phys, part, out)
+    return part == view->size ? map_direct(budget, ctx, phys, part, out)
                               : DMA_ERROR_NOT_ADDRESSABLE;
   }
 
   struct dma_mapping* mapping;
-  enum dma_result result = create_iommu_mapping(ctx, 0, view->size, &mapping);
+  enum dma_result result =
+      create_iommu_mapping(budget, ctx, 0, view->size, &mapping);
   if (result != DMA_OK) {
     return result;
   }
@@ -711,7 +718,7 @@ enum dma_result dma_unmap(struct dma_mapping* mapping) {
     }
     ctx_release_iova(ctx, &mapping->iova);
   }
-  if (kmem_cache_free(&mapping_cache, mapping) != 0) {
+  if (budget_free(mapping->budget, &mapping_cache, mapping) != 0) {
     return DMA_ERROR_INTERNAL;
   }
   ctx_remove_object(ctx);

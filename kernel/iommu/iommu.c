@@ -29,6 +29,7 @@ static bool range_valid(const struct iommu_domain* domain, uint64_t iova,
 }
 
 enum iommu_result iommu_domain_create(struct iommu* iommu,
+                                      struct memory_budget* budget,
                                       struct iommu_domain** out) {
   if (iommu == NULL || iommu->ops == NULL || out == NULL ||
       iommu->page_size == 0 ||
@@ -37,11 +38,12 @@ enum iommu_result iommu_domain_create(struct iommu* iommu,
   }
   *out = NULL;
   struct iommu_domain* domain;
-  enum iommu_result result = iommu->ops->domain_create(iommu, &domain);
+  enum iommu_result result = iommu->ops->domain_create(iommu, budget, &domain);
   if (result != IOMMU_OK) {
     return result;
   }
   domain->iommu = iommu;
+  domain->budget = budget;
   *out = domain;
   return IOMMU_OK;
 }

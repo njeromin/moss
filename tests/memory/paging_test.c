@@ -40,8 +40,8 @@ static void asid_test(uintptr_t master) {
     CHECK(first_tag != second_tag);
   }
 
-  CHECK(arch_paging_create_space(&first) == PAGING_OK);
-  CHECK(arch_paging_create_space(&second) == PAGING_OK);
+  CHECK(arch_paging_create_space(NULL, &first) == PAGING_OK);
+  CHECK(arch_paging_create_space(NULL, &second) == PAGING_OK);
   CHECK(pmm_alloc(1, &first_frame) == PMM_OK);
   CHECK(pmm_alloc(1, &second_frame) == PMM_OK);
   uintptr_t alias = 12 * GIB;
@@ -60,11 +60,11 @@ static void asid_test(uintptr_t master) {
   CHECK(*(volatile uint64_t*)alias == 0x1111);
   arch_paging_switch_space(master, 0);
 
-  arch_paging_destroy_space(first, first_tag);
+  arch_paging_destroy_space(first, first_tag, NULL);
   arch_paging_release_tag(first_tag);
   size_t replacement_tag = arch_paging_alloc_tag();
   CHECK(replacement_tag == first_tag);
-  CHECK(arch_paging_create_space(&replacement) == PAGING_OK);
+  CHECK(arch_paging_create_space(NULL, &replacement) == PAGING_OK);
   CHECK(pmm_alloc(1, &replacement_frame) == PMM_OK);
   *(uint64_t*)arch_phys_to_virt(replacement_frame) = 0x3333;
   CHECK(arch_paging_map(replacement, alias, replacement_frame,
@@ -78,9 +78,9 @@ static void asid_test(uintptr_t master) {
   CHECK(*(volatile uint64_t*)alias == 0x2222);
   arch_paging_switch_space(master, 0);
 
-  arch_paging_destroy_space(second, second_tag);
+  arch_paging_destroy_space(second, second_tag, NULL);
   arch_paging_release_tag(second_tag);
-  arch_paging_destroy_space(replacement, replacement_tag);
+  arch_paging_destroy_space(replacement, replacement_tag, NULL);
   arch_paging_release_tag(replacement_tag);
   CHECK(pmm_free(first_frame, 1) == PMM_OK);
   CHECK(pmm_free(second_frame, 1) == PMM_OK);
@@ -112,9 +112,9 @@ void paging_test(void) {
 
   uintptr_t shared = HHDM_BASE + 16 * GIB;
   CHECK(arch_paging_map_range(master, shared, 16 * GIB, GIB,
-                              PAGE_READ | PAGE_WRITE) == PAGING_OK);
+                              PAGE_READ | PAGE_WRITE, NULL) == PAGING_OK);
   CHECK(level_at(master, shared) == 2);
-  CHECK(arch_paging_create_space(&root) == PAGING_OK);
+  CHECK(arch_paging_create_space(NULL, &root) == PAGING_OK);
   CHECK(level_at(master, shared) == 1);
   CHECK(arch_paging_unmap(root, shared + 4096) == PAGING_OK);
   CHECK(level_at(master, shared + 4096) == -1);
@@ -123,8 +123,8 @@ void paging_test(void) {
   CHECK(phys == 16 * GIB + 8192);
   // Unaligned ends surround a 1 GiB leaf and a 2 MiB leaf.
   CHECK(arch_paging_map_range(root, GIB - 4096, 3 * GIB - 4096,
-                              GIB + 2 * MIB + 8192,
-                              PAGE_READ | PAGE_WRITE) == PAGING_OK);
+                              GIB + 2 * MIB + 8192, PAGE_READ | PAGE_WRITE,
+                              NULL) == PAGING_OK);
   CHECK(level_at(root, GIB - 4096) == 0);
   CHECK(level_at(root, GIB) == 2);
   CHECK(level_at(root, 2 * GIB) == 1);
@@ -155,16 +155,16 @@ void paging_test(void) {
   CHECK(level_at(root, 2 * GIB) == 0);
   CHECK(level_at(root, 2 * GIB + 4096) == -1);
   CHECK(level_at(root, 2 * GIB + 8192) == 0);
-  arch_paging_destroy_space(root, 0);
+  arch_paging_destroy_space(root, 0, NULL);
 
-  CHECK(arch_paging_create_space(&root) == PAGING_OK);
+  CHECK(arch_paging_create_space(NULL, &root) == PAGING_OK);
   // Existing branches force smaller leaves even for an aligned large request.
   CHECK(arch_paging_map(root, 8 * GIB + 2 * MIB, 0, PAGE_READ) == PAGING_OK);
-  CHECK(arch_paging_map_range(root, 8 * GIB, 0, 2 * MIB, PAGE_READ) ==
+  CHECK(arch_paging_map_range(root, 8 * GIB, 0, 2 * MIB, PAGE_READ, NULL) ==
         PAGING_OK);
   CHECK(level_at(root, 8 * GIB) == 1);
   // VA/PA alignment mismatch prevents large leaves.
-  CHECK(arch_paging_map_range(root, 9 * GIB, 4096, 2 * MIB, PAGE_READ) ==
+  CHECK(arch_paging_map_range(root, 9 * GIB, 4096, 2 * MIB, PAGE_READ, NULL) ==
         PAGING_OK);
   CHECK(level_at(root, 9 * GIB) == 0);
   // Exercise hardware translation caches while splitting an active mapping.
@@ -172,7 +172,7 @@ void paging_test(void) {
   CHECK(pmm_alloc(1, &frame) == PMM_OK);
   uintptr_t alias = 32 * GIB + (frame & (GIB - 1));
   CHECK(arch_paging_map_range(root, 32 * GIB, frame & ~(GIB - 1), GIB,
-                              PAGE_READ | PAGE_WRITE) == PAGING_OK);
+                              PAGE_READ | PAGE_WRITE, NULL) == PAGING_OK);
   volatile uint64_t* direct = (volatile uint64_t*)arch_phys_to_virt(frame);
   *direct = 0x12345678;
   arch_paging_switch_space(root, 0);
@@ -183,7 +183,7 @@ void paging_test(void) {
   CHECK(level_at(root, alias + 4096) == -1);
   arch_paging_switch_space(master, 0);
   CHECK(pmm_free(frame, 1) == PMM_OK);
-  arch_paging_destroy_space(root, 0);
+  arch_paging_destroy_space(root, 0, NULL);
   asid_test(master);
   console_log("paging_test",
               "Large-page mapping and partial unmap tests passed.\n");

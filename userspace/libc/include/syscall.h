@@ -1,5 +1,6 @@
 #pragma once
 
+#include <common/cpu_set.h>
 #include <common/syscall.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -165,12 +166,13 @@ static inline int sys_frame_alloc(size_t count, uint32_t out_slot,
 static inline int sys_dma_context_create(uint32_t bridge_slot,
                                          uint32_t requester_id,
                                          uint32_t address_bits,
+                                         uint32_t payer_vspace_slot,
                                          uint32_t out_slot,
                                          uint32_t* assigned_slot) {
   long r1 = 0;
-  long res =
-      _syscall4(SYSCALL_DMA_CONTEXT_CREATE, (long)bridge_slot,
-                (long)requester_id, (long)address_bits, (long)out_slot, &r1);
+  long res = _syscall5(SYSCALL_DMA_CONTEXT_CREATE, (long)bridge_slot,
+                       (long)requester_id, (long)address_bits,
+                       (long)payer_vspace_slot, (long)out_slot, &r1);
   if (res == SYS_OK && assigned_slot != NULL) {
     *assigned_slot = (uint32_t)r1;
   }
@@ -223,12 +225,25 @@ static inline int sys_dma_mapping_info(uint32_t mapping_slot,
   return (int)res;
 }
 
-static inline int sys_vspace_create(uint32_t out_slot,
+static inline int sys_vspace_create(size_t reserved, size_t limit,
+                                    uint32_t out_slot,
                                     uint32_t* assigned_slot) {
   long r1 = 0;
-  long res = _syscall2(SYSCALL_VSPACE_CREATE, (long)out_slot, 0, &r1);
+  long res = _syscall4(SYSCALL_VSPACE_CREATE, (long)reserved, (long)limit,
+                       (long)out_slot, 0, &r1);
   if (res == SYS_OK && assigned_slot != NULL) {
     *assigned_slot = (uint32_t)r1;
+  }
+  return (int)res;
+}
+
+static inline int sys_vspace_info(uint32_t vspace_slot, uint32_t field,
+                                  size_t* value) {
+  long r1 = 0;
+  long res =
+      _syscall2(SYSCALL_VSPACE_INFO, (long)vspace_slot, (long)field, &r1);
+  if (res == SYS_OK && value != NULL) {
+    *value = (size_t)r1;
   }
   return (int)res;
 }
@@ -280,6 +295,22 @@ static inline int sys_task_start(uint32_t task_slot, uint8_t priority) {
 
 static inline int sys_task_suspend(uint32_t task_slot) {
   return (int)_syscall1(SYSCALL_TASK_SUSPEND, (long)task_slot);
+}
+
+// A set of NULL stands for all CPUs.
+static inline int sys_task_set_affinity(uint32_t task_slot,
+                                        const struct cpu_set* set) {
+  return (int)_syscall2(SYSCALL_TASK_SET_AFFINITY, (long)task_slot, (long)set,
+                        NULL);
+}
+
+static inline int sys_cpu_info(uint32_t field, size_t* value) {
+  long r1 = 0;
+  long res = _syscall2(SYSCALL_CPU_INFO, (long)field, 0, &r1);
+  if (res == SYS_OK && value != NULL) {
+    *value = (size_t)r1;
+  }
+  return (int)res;
 }
 
 static inline int sys_cnode_create(uint32_t vspace_slot, uint32_t out_slot,

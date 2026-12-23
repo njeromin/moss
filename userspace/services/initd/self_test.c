@@ -1,5 +1,6 @@
 #include "self_test.h"
 
+#include <stdbool.h>
 #include <syscall.h>
 #include <vm.h>
 
@@ -25,6 +26,80 @@ static int find_free(size_t frames, uintptr_t* address) {
   }
   *address = (uintptr_t)mapped;
   return vm_unmap(mapped, frames * FRAME_SIZE);
+}
+
+// Pass a channel addresses which the process cannot use in that way, and an end
+// which it cannot send.
+static bool bad_messages_fail(void) {
+  uint32_t a;
+  uint32_t b;
+  uint32_t frame;
+  void* read_only;
+  void* page;
+  if (sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, &a, &b) != SYS_OK ||
+      sys_frame_alloc(1, CAP_SLOT_ANY, &frame) != SYS_OK ||
+      vm_map(frame, 0, MAP_TO_END, PROT_READ, &read_only) != SYS_OK ||
+      vm_map(frame, 0, MAP_TO_END, PROT_READ | PROT_WRITE, &page) != SYS_OK) {
+    return false;
+  }
+  const uint32_t cap = frame;
+  // Reaches from the last bytes of a page into the unused one after it.
+  uint8_t* const across = (uint8_t*)page + FRAME_SIZE - 2;
+  void* const bad[] = {NULL, (void*)8, (uint8_t*)page + FRAME_SIZE, across,
+                       (void*)0x3fffffffffULL,
+                       // The page tables ignore this bit.
+                       (void*)((uintptr_t)page | 0x8000000000ULL),
+                       (void*)0xffffffff80200000ULL, (void*)(UINTPTR_MAX - 3)};
+  const size_t count = sizeof(bad) / sizeof(bad[0]);
+  for (size_t i = 0; i < count; ++i) {
+    if (sys_channel_write(a, bad[i], 8, &cap, 1) != SYS_ERR_INVALID_ARG ||
+        sys_channel_write(a, "12345678", 8, bad[i], 1) != SYS_ERR_INVALID_ARG) {
+      return false;
+    }
+  }
+  if (sys_channel_write(a, "12345678", 8, &cap, 1) != SYS_OK) {
+    return false;
+  }
+  // An end cannot be sent to itself, where nothing could ever receive it, but the
+  // sender keeps it.
+  if (sys_channel_write(a, NULL, 0, &b, 1) != SYS_ERR_INVALID_ARG) {
+    return false;
+  }
+  uint8_t data[8];
+  uint32_t slot;
+  size_t size;
+  size_t caps;
+  for (size_t i = 0; i <= count; ++i) {
+    void* target = i < count ? bad[i] : read_only;
+    if (sys_channel_read(b, target, 8, &size, &slot, 1, &caps) !=
+            SYS_ERR_INVALID_ARG ||
+        sys_channel_read(b, data, 8, &size, target, 1, &caps) !=
+            SYS_ERR_INVALID_ARG) {
+      return false;
+    }
+  }
+  // Reading into the last bytes of a page is fine, even if not aligned.
+  uint8_t* const last = (uint8_t*)page + FRAME_SIZE - 9;
+  if (sys_channel_read(b, last, 8, &size, &slot, 1, &caps) != SYS_OK ||
+      size != 8 || caps != 1 || last[0] != '1' || last[7] != '8' ||
+      *((const uint8_t*)read_only + FRAME_SIZE - 2) != '8') {
+    return false;
+  }
+  // The initramfs is memory which can be read but was not allocated.
+  void* initramfs;
+  size_t initramfs_size;
+  if (sys_memory_range_info(CAP_SLOT_INITRAMFS, MEMORY_RANGE_SIZE,
+                            &initramfs_size) != SYS_OK ||
+      vm_map(CAP_SLOT_INITRAMFS, 0, FRAME_SIZE, PROT_READ, &initramfs) !=
+          SYS_OK ||
+      sys_channel_write(a, initramfs, 8, NULL, 0) != SYS_OK ||
+      vm_unmap(initramfs, FRAME_SIZE) != SYS_OK) {
+    return false;
+  }
+  return vm_unmap(read_only, FRAME_SIZE) == SYS_OK &&
+         vm_unmap(page, FRAME_SIZE) == SYS_OK &&
+         sys_cap_delete(slot) == SYS_OK && sys_cap_delete(a) == SYS_OK &&
+         sys_cap_delete(b) == SYS_OK;
 }
 
 int self_test(void) {
@@ -67,7 +142,8 @@ int self_test(void) {
 
   // Test 6: Create a child VSpace
   uint32_t child_vspace_slot = 0;
-  err = sys_vspace_create(CAP_SLOT_ANY, &child_vspace_slot);
+  err =
+      sys_vspace_create(0, MEMORY_UNLIMITED, CAP_SLOT_ANY, &child_vspace_slot);
   if (err != SYS_OK) {
     return 6;
   }
@@ -206,6 +282,11 @@ int self_test(void) {
       sys_debug_log((const char*)0xffffffff80000000ULL, 16) !=
           SYS_ERR_INVALID_ARG) {
     return 24;
+  }
+
+  // Bad messages fail without losing anything
+  if (!bad_messages_fail()) {
+    return 29;
   }
 
   // Test 18: Slices of a device range stay inside it and reach the right page

@@ -110,6 +110,7 @@ pci_find_host_bridge(const struct device_discovery_info* discovery) {
 enum dma_result pci_create_dma_ctx(const struct pci_host_bridge* bridge,
                                    uint16_t requester_id,
                                    dma_addr_t address_mask,
+                                   struct memory_budget* budget,
                                    struct dma_ctx** out) {
   struct iommu_endpoint endpoint;
   if (iommu_fdt_pci_endpoint(bridge->dtb, &bridge->node, requester_id,
@@ -117,6 +118,7 @@ enum dma_result pci_create_dma_ctx(const struct pci_host_bridge* bridge,
     return DMA_ERROR_UNSUPPORTED;
   }
   struct dma_device_config config = {
+      .budget = budget,
       .address_mask = address_mask,
       .coherent = bridge->dma_coherent,
       .iommu = &endpoint,

@@ -7,6 +7,8 @@
 typedef uintptr_t phys_addr_t;
 typedef uintptr_t virt_addr_t;
 
+struct memory_budget;
+
 /* Access permissions (static policy / protection) */
 enum page_permissions {
   PAGE_READ = 1u << 0,
@@ -41,12 +43,17 @@ enum paging_result {
 // Callers retain ownership of address-space handles and mapped data frames;
 // a translation query does not pin the returned physical frame.
 
+// Page tables are charged to the budget given, which must be the same for every call
+// on a root. It is NULL for the kernel. Operations without one are for the kernel.
+
 // Create a new address space root table with shared kernel mappings copied in.
-int arch_paging_create_space(phys_addr_t* out_root);
+int arch_paging_create_space(struct memory_budget* budget,
+                             phys_addr_t* out_root);
 
 // Free an address space and its non-kernel intermediate page tables.
 // Caller must first switch every hart away and prevent further use of this root.
-void arch_paging_destroy_space(phys_addr_t root, size_t tag);
+void arch_paging_destroy_space(phys_addr_t root, size_t tag,
+                               struct memory_budget* budget);
 
 // Probe the local CPU's ASID support. The boot CPU establishes the policy;
 // later CPUs must support at least that width.
@@ -68,7 +75,14 @@ int arch_paging_map(phys_addr_t root, virt_addr_t virt, phys_addr_t phys,
 // Existing branches may force smaller leaves. Synchronise once for the batch.
 // Failure may leave earlier pages mapped, as with repeated arch_paging_map calls.
 int arch_paging_map_range(phys_addr_t root, virt_addr_t virt, phys_addr_t phys,
-                          size_t size, unsigned permissions);
+                          size_t size, unsigned permissions,
+                          struct memory_budget* budget);
+
+// Map separate pages of physical memory next to each other. Synchronise once for all
+// of them. If this fails, none of them are mapped.
+int arch_paging_map_pages(phys_addr_t root, virt_addr_t virt,
+                          const phys_addr_t* pages, size_t count,
+                          unsigned permissions, struct memory_budget* budget);
 
 // Unmap one base 4KiB page and flush TLB. Larger leaves are split as needed;
 // splitting can fail with PAGING_ERR_NOMEM while preserving translations.
@@ -113,4 +127,5 @@ void arch_paging_flush_tag(size_t tag);
 
 // Serialise an entire unmap range against mapping/query operations. Partial
 // failure semantics match repeated unmaps; prior changes are not rolled back.
-int arch_paging_unmap_range(phys_addr_t root, virt_addr_t virt, size_t size);
+int arch_paging_unmap_range(phys_addr_t root, virt_addr_t virt, size_t size,
+                            struct memory_budget* budget);

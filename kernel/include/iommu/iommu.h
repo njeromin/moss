@@ -22,6 +22,7 @@ enum iommu_permissions {
 };
 
 struct iommu_ops;
+struct memory_budget;
 
 // One hardware instance. Drivers embed this and fill it before publishing it.
 struct iommu {
@@ -39,6 +40,7 @@ struct iommu {
 // One I/O address space. Drivers embed this; iommu_domain_create() fills it.
 struct iommu_domain {
   struct iommu* iommu;
+  struct memory_budget* budget;  // Pays for the domain and its tables.
 };
 
 // Identifies a device to its IOMMU. Filled by trusted firmware/bus discovery.
@@ -54,6 +56,7 @@ struct iommu_endpoint {
 // See the wrappers below for the behaviour each operation must provide.
 struct iommu_ops {
   enum iommu_result (*domain_create)(struct iommu* iommu,
+                                     struct memory_budget* budget,
                                      struct iommu_domain** out);
   void (*domain_destroy)(struct iommu_domain* domain);
   enum iommu_result (*attach)(struct iommu_domain* domain, uint32_t id);
@@ -72,6 +75,7 @@ struct iommu* iommu_find(uint32_t firmware_id);
 
 // Create an empty domain: every access from an attached device faults.
 enum iommu_result iommu_domain_create(struct iommu* iommu,
+                                      struct memory_budget* budget,
                                       struct iommu_domain** out);
 // Every device must have been detached successfully.
 void iommu_domain_destroy(struct iommu_domain* domain);

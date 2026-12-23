@@ -43,6 +43,12 @@
 // Total trap frame allocation size on stack (16-byte aligned for RISC-V ABI)
 #define TF_SIZE 288
 
+// Mapped kernel stacks have these upper bits, as a signed number, and are in the
+// upper half of slots twice as large.
+#define KERNEL_STACKS_SHIFT 36
+#define KERNEL_STACKS_PREFIX -2
+#define KERNEL_STACK_SHIFT 14
+
 #ifndef __ASSEMBLER__
 
 #include <stddef.h>
@@ -99,7 +105,6 @@ struct __attribute__((aligned(16))) trap_frame {
 
 _Static_assert(offsetof(struct trap_frame, kernel_tp) == TF_KERNEL_TP,
                "TF_KERNEL_TP offset mismatch");
-
 
 _Static_assert(offsetof(struct trap_frame, ra) == TF_RA,
                "TF_RA offset mismatch");

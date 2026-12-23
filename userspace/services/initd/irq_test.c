@@ -114,7 +114,8 @@ static int test_ownership(void) {
       taken()) {
     return 5;
   }
-  if (!create() || sys_vspace_create(CAP_SLOT_ANY, &vspace) != SYS_OK ||
+  if (!create() ||
+      sys_vspace_create(0, MEMORY_UNLIMITED, CAP_SLOT_ANY, &vspace) != SYS_OK ||
       sys_cnode_create(vspace, CAP_SLOT_ANY, &cnode) != SYS_OK ||
       sys_cap_copy(irq, cnode, CAP_SLOT_ANY, 0, 0, NULL) != SYS_OK) {
     return 6;

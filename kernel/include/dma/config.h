@@ -14,6 +14,8 @@ struct dma_reserved_range {
 
 // Filled by trusted platform setup, not by a user driver.
 struct dma_device_config {
+  // Pays for the context and the tables which translate its addresses. May be NULL.
+  struct memory_budget* budget;
   // A nonzero mask of contiguous low device-address bits.
   dma_addr_t address_mask;
   // True when the device participates in CPU cache coherence.

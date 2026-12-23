@@ -1,9 +1,11 @@
 #include <arch/trap.h>
+#include <arch/memory/layout.h>
 
 #include <arch/timer.h>
 #include <asm/trap_layout.h>
 #include <core/console.h>
 #include <core/panic.h>
+#include <memory/user_copy.h>
 #include <irq/irq.h>
 #include <sched/sched.h>
 #include <syscall/syscall.h>
@@ -111,6 +113,33 @@ void arch_trap_init(void) {
               (void*)stvec);
 }
 
+// Continue after a breakpoint. Fails if a process makes its code unreadable.
+static bool skip_breakpoint(struct trap_frame* tf) {
+  uint16_t instruction;
+  if (!arch_trap_is_usermode(tf)) {
+    instruction = *(const uint16_t*)tf->sepc;
+  } else if (!copy_from_user(&sched_current_task()->process->memory_space,
+                             &instruction, tf->sepc, sizeof(instruction))) {
+    return false;
+  }
+  console_log(_CONSOLE_LOG_SUBJECT, "Breakpoint caught at %p (resuming).\n",
+              (void*)tf->sepc);
+  tf->sepc += ((instruction & 0x3) == 0x3) ? 4 : 2;
+  return true;
+}
+
+_Static_assert((int64_t)KERNEL_STACKS_BASE >> KERNEL_STACKS_SHIFT ==
+                       KERNEL_STACKS_PREFIX &&
+                   KERNEL_STACKS_SIZE == 1ULL << KERNEL_STACKS_SHIFT &&
+                   KERNEL_STACK_SIZE == 1ULL << KERNEL_STACK_SHIFT,
+               "The trap entry code expects kernel stacks elsewhere");
+
+// Called on a separate stack by the trap entry code. CPUs with double trap prevention
+// often report an overflow to the firmware instead.
+_Noreturn void arch_trap_stack_overflow(uintptr_t sp, uintptr_t pc) {
+  kpanic("Kernel stack overflow at %p (sp %p).\n", (void*)pc, (void*)sp);
+}
+
 void arch_trap_handler(struct trap_frame* tf) {
   bool is_interrupt = ((int64_t)tf->scause < 0);
   uint64_t code = tf->scause & ~(1ULL << 63);
@@ -156,51 +185,25 @@ void arch_trap_handler(struct trap_frame* tf) {
         tf->a0, tf->a1, tf->a2, tf->a3, tf->a4, tf->a5,
     };
 
-    uint64_t sstatus_sum = (1ULL << 18);
-    __asm__ volatile("csrs sstatus, %0" : : "r"(sstatus_sum) : "memory");
-
+    // The kernel cannot use user addresses directly, as SUM is never set.
     syscall_handler(tf->a7, args, &tf->a0, &tf->a1);
-
-    __asm__ volatile("csrc sstatus, %0" : : "r"(sstatus_sum) : "memory");
-
     return;
   }
 
-  if (code == 3) {
-    // Breakpoint exception (ebreak)
-    console_log(_CONSOLE_LOG_SUBJECT, "Breakpoint caught at %p (resuming).\n",
-                (void*)tf->sepc);
-    uint64_t sstatus_sum = (1ULL << 18);
-    __asm__ volatile("csrs sstatus, %0" : : "r"(sstatus_sum) : "memory");
-    uint16_t instr = *(const uint16_t*)tf->sepc;
-    __asm__ volatile("csrc sstatus, %0" : : "r"(sstatus_sum) : "memory");
-    tf->sepc += ((instr & 0x3) == 0x3) ? 4 : 2;
+  if (code == 3 && skip_breakpoint(tf)) {
     return;
-  }
-
-  if (code == 18) {
-    if (tf->stval == 2) {
-      if (arch_trap_is_usermode(tf)) {
-        console_log(_CONSOLE_LOG_SUBJECT,
-                    "Landing pad violation in user task at %p\n",
-                    (void*)tf->sepc);
-        sched_exit(-1);
-      }
-      dump_trap_frame(tf, "Kernel landing pad violation", false, code);
-      kpanic("Landing pad violation in kernel at %p\n", (void*)tf->sepc);
-    } else if (tf->stval == 3) {
-      if (arch_trap_is_usermode(tf)) {
-        console_log(_CONSOLE_LOG_SUBJECT,
-                    "Shadow stack violation in user task at %p\n",
-                    (void*)tf->sepc);
-        sched_exit(-1);
-      }
-      dump_trap_frame(tf, "Kernel shadow stack violation", false, code);
-      kpanic("Shadow stack violation in kernel at %p\n", (void*)tf->sepc);
-    }
   }
 
   const char* name = exception_name(code);
+  if (arch_trap_is_usermode(tf)) {
+    struct process* proc = sched_current_task()->process;
+    console_log(_CONSOLE_LOG_SUBJECT,
+                "Process %zu crashed: %s at %p (value %p).\n", proc->pid, name,
+                (void*)tf->sepc, (void*)tf->stval);
+    process_kill(proc);
+    sched_exit(-1);
+  }
+
   dump_trap_frame(tf, name, false, code);
   kpanic("Unhandled kernel exception: %s (code %zu) at %p\n", name,
          (size_t)code, (void*)tf->sepc);

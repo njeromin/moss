@@ -7,6 +7,7 @@
 #include <asm/paging_info.h>
 #include <common/memory.h>
 #include <core/console.h>
+#include <memory/budget.h>
 #include <memory/kmem_cache.h>
 #include <memory/pmm.h>
 #include <memory/vmm.h>
@@ -72,7 +73,7 @@ struct riscv_domain {
 };
 
 static struct kmem_cache iommu_cache;
-static struct kmem_cache domain_cache;
+static struct budget_cache domain_cache;
 
 static struct riscv_iommu* to_riscv(struct iommu* iommu) {
   return (struct riscv_iommu*)iommu;
@@ -100,7 +101,7 @@ static bool wait_register32(uintptr_t addr, uint32_t mask, uint32_t expected) {
 
 static bool alloc_page(const struct riscv_iommu* iommu, phys_addr_t* out) {
   // An I/O table root is also just a zeroed, reachable page.
-  return io_table_create(iommu->phys_last, out) == IOMMU_OK;
+  return io_table_create(NULL, iommu->phys_last, out) == IOMMU_OK;
 }
 
 static void drain_faults(struct riscv_iommu* iommu) {
@@ -233,14 +234,15 @@ static uint64_t domain_fsc(const struct riscv_domain* domain) {
 }
 
 static enum iommu_result riscv_domain_create(struct iommu* base,
+                                             struct memory_budget* budget,
                                              struct iommu_domain** out) {
   struct riscv_iommu* iommu = to_riscv(base);
-  struct riscv_domain* domain = kmem_cache_zalloc(&domain_cache);
+  struct riscv_domain* domain = budget_zalloc(budget, &domain_cache);
   if (domain == NULL) {
     return IOMMU_ERROR_NO_MEMORY;
   }
-  if (!alloc_page(iommu, &domain->root)) {
-    kmem_cache_free(&domain_cache, domain);
+  if (io_table_create(budget, iommu->phys_last, &domain->root) != IOMMU_OK) {
+    budget_free(budget, &domain_cache, domain);
     return IOMMU_ERROR_NO_MEMORY;
   }
   spinlock_init(&domain->lock);
@@ -255,8 +257,8 @@ static enum iommu_result riscv_domain_create(struct iommu* base,
   }
   spin_unlock_irqrestore(&iommu->lock, irq);
   if (domain->pscid == 0) {
-    io_table_destroy(domain->root);
-    kmem_cache_free(&domain_cache, domain);
+    io_table_destroy(budget, domain->root);
+    budget_free(budget, &domain_cache, domain);
     return IOMMU_ERROR_NO_MEMORY;
   }
   *out = &domain->domain;
@@ -267,11 +269,11 @@ static void riscv_domain_destroy(struct iommu_domain* base) {
   // Detaching already invalidated everything tagged with this PSCID.
   struct riscv_domain* domain = to_riscv_domain(base);
   struct riscv_iommu* iommu = to_riscv(base->iommu);
-  io_table_destroy(domain->root);
+  io_table_destroy(base->budget, domain->root);
   bool irq = spin_lock_irqsave(&iommu->lock);
   iommu->pscids[domain->pscid / 8] &= (uint8_t)~(1u << (domain->pscid % 8));
   spin_unlock_irqrestore(&iommu->lock, irq);
-  kmem_cache_free(&domain_cache, domain);
+  budget_free(base->budget, &domain_cache, domain);
 }
 
 static enum iommu_result riscv_attach(struct iommu_domain* base, uint32_t id) {
@@ -337,8 +339,8 @@ static enum iommu_result riscv_map(struct iommu_domain* base, uint64_t iova,
     return IOMMU_ERROR_UNSUPPORTED;
   }
   bool irq = spin_lock_irqsave(&domain->lock);
-  enum iommu_result result =
-      io_table_map(domain->root, phys_last, iova, phys, size, permissions);
+  enum iommu_result result = io_table_map(base->budget, domain->root, phys_last,
+                                          iova, phys, size, permissions);
   spin_unlock_irqrestore(&domain->lock, irq);
   return result;
 }
@@ -489,8 +491,7 @@ static bool init_caches(void) {
   if (!ready) {
     ready = kmem_cache_init(&iommu_cache, "riscv_iommu",
                             sizeof(struct riscv_iommu)) == 0 &&
-            kmem_cache_init(&domain_cache, "riscv_iommu_domain",
-                            sizeof(struct riscv_domain)) == 0;
+            budget_cache_init(&domain_cache, sizeof(struct riscv_domain)) == 0;
   }
   return ready;
 }
