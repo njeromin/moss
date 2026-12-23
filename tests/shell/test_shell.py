@@ -154,7 +154,8 @@ def test_files(m, text):
     expect(m.run(b"cd note", b"/docs"), b"note: not a directory\n")
     expect(m.run(b"cd missing", b"/docs"),
            b"missing: no such file or directory\n")
-    # A program gets the current directory, and nothing above it.
+    # A program gets the current directory, and can leave it, but not the root.
+    expect(m.run(b"testconsole names", b"/docs"), b"/docs[/]\n")
     expect(m.run(b"testconsole file", b"/docs"), b"a note\n")
     expect(m.run(b"cd ../.."), b"")
 
@@ -190,6 +191,7 @@ def test_programs(m):
     expect(m.run(b"/bin/hello big world"), b"Hello, big world!\n")
     expect(m.run(b"testconsole arguments 'a b' \"\" c"),
            b"[testconsole][arguments][a b][][c]\n")
+    expect(m.run(b"testconsole names"), b"/[/]\n")
     expect(m.run(b"missing"), b"missing: unknown command, try help\n")
     expect(m.run(b"bin/missing"), b"bin/missing: no such file or directory\n")
     expect(m.run(b"/bin"), b"/bin: is a directory\n")
@@ -274,6 +276,10 @@ def test_lua(m, text):
     lines = text.decode().splitlines()
     total = sum(float(line.split()[1]) for line in lines)
     m.run(b"cd docs", b"/docs")
+    expect(m.run(b"lua -e 'for _, name in ipairs{\"note\", \"/docs/note\", "
+                 b"\"../docs/note\", \"../../docs/note\"} do "
+                 b"io.write(io.open(name):read(\"a\")) end'", b"/docs"),
+           b"a note\n" * 4)
     expect(m.run(b"lua count.lua long", b"/docs"),
            b"%d lines, %d words, %.3f\n" % (len(lines), 2 * len(lines), total))
     m.run(b"cd ..")

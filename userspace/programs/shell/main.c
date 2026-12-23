@@ -12,7 +12,11 @@
 int main(void) {
   static char line[MAX_LINE];
   run_init();
-  commands_init();
+  static struct program_startup startup;
+  if (program_get_startup(&startup) != SYS_OK) {
+    startup = (struct program_startup){0};
+  }
+  commands_init(&startup);
   console_print("\nType help for a list of commands.\n");
   for (;;) {
     console_start_line();

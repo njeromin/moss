@@ -71,8 +71,8 @@ static const char* describe(int err) {
   }
 }
 
-static int start(const struct program* program, uint32_t directory,
-                 const char* const* arguments, size_t count,
+static int start(const struct program* program,
+                 const struct program_startup* startup,
                  struct running* running) {
   uint32_t program_end;
   // Keep the process, to be able to stop it.
@@ -80,19 +80,19 @@ static int start(const struct program* program, uint32_t directory,
                          &running->process);
   if (err != SYS_OK) {
     program_destroy(program);
-    fsd_client_close(directory);
+    program_close_entries(startup);
     return err;
   }
   err = sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, &running->console,
                            &program_end);
   if (err != SYS_OK) {
     program_destroy(program);
-    fsd_client_close(directory);
+    program_close_entries(startup);
     sys_cap_delete(running->process);
     return err;
   }
-  err = program_start_console(program, program_end, directory, clock, arguments,
-                              count, &running->ended);
+  err = program_start_console(program, program_end, clock, startup,
+                              &running->ended);
   if (err != SYS_OK) {
     sys_cap_delete(running->console);
     sys_cap_delete(running->process);
@@ -183,15 +183,14 @@ static void attend(const struct running* running, uint32_t wake) {
   }
 }
 
-const char* run(uint32_t file, uint64_t file_size, uint32_t directory,
-                const char* const* arguments, size_t count, int* status) {
+const char* run(uint32_t file, uint64_t file_size, const struct program_startup* startup, int* status) {
   *status = 0;
   void* contents;
   size_t size;
   const char* problem = read_file(file, file_size, &contents, &size);
   fsd_client_close(file);
   if (problem != NULL) {
-    fsd_client_close(directory);
+    program_close_entries(startup);
     return problem;
   }
   struct program program;
@@ -204,11 +203,11 @@ const char* run(uint32_t file, uint64_t file_size, uint32_t directory,
                 : SYS_ERR_NO_MEM;
   free(contents);
   if (err != SYS_OK) {
-    fsd_client_close(directory);
+    program_close_entries(startup);
     return describe(err);
   }
   struct running running;
-  err = start(&program, directory, arguments, count, &running);
+  err = start(&program, startup, &running);
   if (err != SYS_OK) {
     return err == SYS_ERR_NO_MEM ? "not enough memory" : "cannot be started";
   }

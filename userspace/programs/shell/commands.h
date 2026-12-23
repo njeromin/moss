@@ -1,9 +1,10 @@
 #pragma once
 
 #include <stddef.h>
+#include <program/console.h>
 
-// Find out whether there is a filesystem.
-void commands_init(void);
+// Use what the shell was started with, which has to stay where it is.
+void commands_init(const struct program_startup* startup);
 
 const char* commands_directory(void);
 

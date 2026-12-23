@@ -30,18 +30,18 @@ extern "C" void *__mlibc_make_stack() {
 // storage or constructors can be used until __dlapi_enter returns.
 extern "C" [[noreturn]] void __mlibc_entry(int (*main)(int argc, char **argv, char **envp)) {
 	static uintptr_t start[1 + PROGRAM_MAX_ARGUMENTS + 1 + 1 + 4];
-	const char *arguments[PROGRAM_MAX_ARGUMENTS];
-	size_t count = 0;
-	if (program_get_arguments(arguments, &count) != SYS_OK)
-		count = 0;
+	static struct program_startup startup;
 
 	os::open_clock();
+	if (program_get_startup(&startup) != SYS_OK)
+		startup = {};
+	os::open_files(startup);
 	os::open_console();
 
 	uintptr_t *next = start;
-	*next++ = count;
-	for (size_t i = 0; i < count; i++)
-		*next++ = reinterpret_cast<uintptr_t>(arguments[i]);
+	*next++ = startup.argument_count;
+	for (size_t i = 0; i < startup.argument_count; i++)
+		*next++ = reinterpret_cast<uintptr_t>(startup.arguments[i]);
 	*next++ = 0;
 	// The environment is empty.
 	*next++ = 0;

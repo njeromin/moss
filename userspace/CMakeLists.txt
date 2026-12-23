@@ -53,6 +53,7 @@ find_program(PYTHON NAMES python3 python REQUIRED)
 # User-space libraries and program subdirectories
 add_subdirectory(libs/libfsd)
 add_subdirectory(libs/libprogram)
+add_subdirectory(libs/libnamespace)
 add_subdirectory(libs/libpci)
 add_subdirectory(libs/libblk)
 add_subdirectory(libs/libserial)

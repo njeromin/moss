@@ -120,7 +120,6 @@ static void clear_screen(uint32_t serial) {
 
 static int start_shell(const struct cpio_file* shell, uint32_t control,
                        uint32_t* ended) {
-  static const char* const arguments[] = {"shell"};
   struct program program;
   int err = program_load(shell->data, shell->size, SHELL_MEMORY_RESERVED,
                          MEMORY_UNLIMITED, &program);
@@ -134,15 +133,18 @@ static int start_shell(const struct cpio_file* shell, uint32_t control,
     return err;
   }
   clear_screen(serial);
-  uint32_t directory = CAP_SLOT_NULL;
-  if (root != CAP_SLOT_NULL &&
-      fsd_client_open(root, "/", FSD_OPEN_DIRECTORY | FSD_OPEN_NEW_CLIENT,
-                      &directory, NULL) != FSD_SUCCESS) {
-    log_line("initd: cannot open the root directory");
-    directory = CAP_SLOT_NULL;
+  struct program_startup startup = {
+      .argument_count = 1, .arguments = {"shell"}, .directory = "/"};
+  if (root != CAP_SLOT_NULL) {
+    if (fsd_client_open(root, "/", FSD_OPEN_DIRECTORY | FSD_OPEN_NEW_CLIENT,
+                        &startup.entries[0].channel, NULL) == FSD_SUCCESS) {
+      startup.entries[0].path = "/";
+      startup.entry_count = 1;
+    } else {
+      log_line("initd: cannot open the root directory");
+    }
   }
-  return program_start_console(&program, serial, directory, date, arguments, 1,
-                               ended);
+  return program_start_console(&program, serial, date, &startup, ended);
 }
 
 // Keep a shell running for as long as there is a serial port.

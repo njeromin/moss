@@ -15,9 +15,8 @@ extern "C" {
 #include <program/console.h>
 }
 
-// Files belong to the program, as the kernel only knows channels. Paths are relative to
-// the directory which the program was given. It appears as the root, since nothing
-// above it can be reached.
+// Files belong to the program, as the kernel only knows channels. The root is the
+// directory which the program was given, since nothing above it can be reached.
 
 namespace {
 
@@ -58,6 +57,9 @@ struct Descriptor {
 constinit FutexLock table_lock;
 constinit Descriptor table[max_files] = {{&console, false}, {&console, false}, {&console, false}};
 constinit char current_directory[FSD_MAX_PATH_LEN] = "/";
+
+// Channel to the root directory, or CAP_SLOT_NULL without a filesystem.
+constinit uint32_t root = CAP_SLOT_NULL;
 
 void release(File *file) {
 	if (__atomic_sub_fetch(&file->references, 1, __ATOMIC_ACQ_REL))
@@ -146,7 +148,9 @@ int resolve_at(int directory, const char *path, char *out) {
 }
 
 int open_path(const char *path, unsigned flags, uint32_t *channel, struct fsd_attr *attr) {
-	return os::from_fsd(fsd_client_open(PROGRAM_SLOT_DIRECTORY, path, flags, channel, attr));
+	if (root == CAP_SLOT_NULL)
+		return ENOENT;
+	return os::from_fsd(fsd_client_open(root, path, flags, channel, attr));
 }
 
 // Split a full path, and open the directory which it is in.
@@ -232,6 +236,15 @@ int write_all(File *file, uint64_t offset, const void *buffer, size_t size, size
 } // namespace
 
 namespace os {
+
+void open_files(const struct program_startup &startup) {
+	const char *rest;
+	auto entry = namespace_find(startup.entries, startup.entry_count, "/", &rest);
+	if (entry)
+		root = entry->channel;
+	if (startup.directory && strlen(startup.directory) < sizeof(current_directory))
+		strcpy(current_directory, startup.directory);
+}
 
 int from_fsd(int status) {
 	switch (status) {
@@ -429,7 +442,9 @@ int Sysdeps<Renameat>::operator()(int old_directory, const char *old_path, int n
 		return e;
 	if (!from[1] || !to[1])
 		return EBUSY; // The root stays where it is.
-	return os::from_fsd(fsd_client_rename(PROGRAM_SLOT_DIRECTORY, from, to));
+	if (root == CAP_SLOT_NULL)
+		return ENOENT;
+	return os::from_fsd(fsd_client_rename(root, from, to));
 }
 
 int Sysdeps<Rename>::operator()(const char *old_path, const char *new_path) {
@@ -448,7 +463,8 @@ int Sysdeps<Fdatasync>::operator()(int fd) {
 }
 
 void Sysdeps<Sync>::operator()() {
-	fsd_client_sync(PROGRAM_SLOT_DIRECTORY);
+	if (root != CAP_SLOT_NULL)
+		fsd_client_sync(root);
 }
 
 int Sysdeps<Rmdir>::operator()(const char *path) {

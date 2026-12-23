@@ -11,15 +11,14 @@ static void print(const char* text) {
 }
 
 int main(void) {
-  const char* arguments[PROGRAM_MAX_ARGUMENTS];
-  size_t count;
-  if (program_get_arguments(arguments, &count) != SYS_OK) {
+  struct program_startup startup;
+  if (program_get_startup(&startup) != SYS_OK) {
     return 1;
   }
   print("Hello");
-  for (size_t i = 1; i < count; ++i) {
+  for (size_t i = 1; i < startup.argument_count; ++i) {
     print(i == 1 ? ", " : " ");
-    print(arguments[i]);
+    print(startup.arguments[i]);
   }
   print("!\n");
   return 0;

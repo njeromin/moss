@@ -11,7 +11,11 @@
 #include "text.h"
 
 static bool has_filesystem;
+// Channel to the root directory, if there is a filesystem.
+static uint32_t root = CAP_SLOT_NULL;
 static char directory[FSD_MAX_PATH_LEN] = "/";
+// What the shell was started with. Programs get the same namespace.
+static const struct program_startup* own;
 
 static const char* describe(int status) {
   switch (status) {
@@ -81,7 +85,7 @@ static bool open(const char* path, uint32_t flags, uint32_t* channel,
     return false;
   }
   int status =
-      fsd_client_open(PROGRAM_SLOT_DIRECTORY, full_path, flags, channel, attr);
+      fsd_client_open(root, full_path, flags, channel, attr);
   if (status != FSD_SUCCESS) {
     complain(path, describe(status));
   }
@@ -226,7 +230,7 @@ static void change_each(const char* const* arguments, size_t count,
     const char* name = split(path);
     int status = FSD_ERR_INVALID_ARG;
     if (name != NULL) {
-      status = fsd_client_open(PROGRAM_SLOT_DIRECTORY, path, FSD_OPEN_DIRECTORY,
+      status = fsd_client_open(root, path, FSD_OPEN_DIRECTORY,
                                &parent, NULL);
       if (status == FSD_SUCCESS) {
         status = create ? fsd_client_create(parent, name, type, NULL, NULL)
@@ -264,7 +268,7 @@ static bool get_paths(const char* const* arguments, size_t count,
     return false;
   }
   uint32_t channel;
-  if (fsd_client_open(PROGRAM_SLOT_DIRECTORY, to, FSD_OPEN_DIRECTORY, &channel,
+  if (fsd_client_open(root, to, FSD_OPEN_DIRECTORY, &channel,
                       NULL) != FSD_SUCCESS) {
     return true;
   }
@@ -288,14 +292,14 @@ static void do_mv(const char* const* arguments, size_t count) {
   if (!get_paths(arguments, count, from, to)) {
     return;
   }
-  int status = fsd_client_rename(PROGRAM_SLOT_DIRECTORY, from, to);
+  int status = fsd_client_rename(root, from, to);
   if (status == FSD_ERR_INVALID_ARG) {
     complain(arguments[1], "cannot be moved there");
   } else if (status != FSD_SUCCESS) {
     // It may be about either of them.
     uint32_t channel;
     bool missing = status == FSD_ERR_NOT_FOUND &&
-                   fsd_client_open(PROGRAM_SLOT_DIRECTORY, from, 0, &channel,
+                   fsd_client_open(root, from, 0, &channel,
                                    NULL) == FSD_SUCCESS;
     if (missing) {
       fsd_client_close(channel);
@@ -345,7 +349,7 @@ static void do_cp(const char* const* arguments, size_t count) {
   // Opening the destination empties it, which may not happen to the source.
   if (attr.type == FSD_NODE_DIR) {
     problem = "is a directory";
-  } else if (fsd_client_open(PROGRAM_SLOT_DIRECTORY, to_path, 0, &to, &other) ==
+  } else if (fsd_client_open(root, to_path, 0, &to, &other) ==
              FSD_SUCCESS) {
     fsd_client_close(to);
     problem = other.inode == attr.inode ? "cannot be copied to itself" : NULL;
@@ -356,7 +360,7 @@ static void do_cp(const char* const* arguments, size_t count) {
     return;
   }
   int status =
-      fsd_client_open(PROGRAM_SLOT_DIRECTORY, to_path,
+      fsd_client_open(root, to_path,
                       FSD_OPEN_WRITE | FSD_OPEN_CREATE | FSD_OPEN_TRUNCATE, &to,
                       NULL);
   bool interrupted = false;
@@ -390,6 +394,25 @@ static void do_help(const char* const* arguments, size_t count) {
       "Ctrl-C stops a program or command. Ctrl-U clears the line.\n");
 }
 
+// Prepare the current directory and namespace of a program, or say why not.
+static const char* prepare(struct program_startup* startup) {
+  startup->directory = directory;
+  startup->entry_count = 0;
+  for (size_t i = 0; i < own->entry_count; ++i) {
+    struct namespace_entry* entry = &startup->entries[i];
+    entry->path = own->entries[i].path;
+    int status = fsd_client_open(own->entries[i].channel, "/",
+                                 FSD_OPEN_DIRECTORY | FSD_OPEN_NEW_CLIENT,
+                                 &entry->channel, NULL);
+    if (status != FSD_SUCCESS) {
+      program_close_entries(startup);
+      return describe(status);
+    }
+    ++startup->entry_count;
+  }
+  return NULL;
+}
+
 static void run_program(const char* const* arguments, size_t count) {
   const char* name = arguments[0];
   char path[FSD_MAX_PATH_LEN];
@@ -407,7 +430,7 @@ static void run_program(const char* const* arguments, size_t count) {
     int status = FSD_ERR_NOT_FOUND;
     if (has_filesystem && *name != '\0' &&
         text_resolve("/bin", name, path, sizeof(path)) == 0) {
-      status = fsd_client_open(PROGRAM_SLOT_DIRECTORY, path, 0, &file, &attr);
+      status = fsd_client_open(root, path, 0, &file, &attr);
     }
     if (status != FSD_SUCCESS) {
       complain(name, status == FSD_ERR_NOT_FOUND || status == FSD_ERR_NOT_DIR
@@ -418,17 +441,18 @@ static void run_program(const char* const* arguments, size_t count) {
   }
   const char* problem;
   int exit_status = 0;
-  uint32_t current;
   if (attr.type != FSD_NODE_FILE) {
     fsd_client_close(file);
     problem = "is a directory";
-  } else if (fsd_client_open(PROGRAM_SLOT_DIRECTORY, directory,
-                             FSD_OPEN_DIRECTORY | FSD_OPEN_NEW_CLIENT, &current,
-                             NULL) != FSD_SUCCESS) {
-    fsd_client_close(file);
-    problem = "cannot open the current directory";
   } else {
-    problem = run(file, attr.size, current, arguments, count, &exit_status);
+    struct program_startup startup = {.argument_count = count};
+    memcpy(startup.arguments, arguments, count * sizeof(arguments[0]));
+    problem = prepare(&startup);
+    if (problem == NULL) {
+      problem = run(file, attr.size, &startup, &exit_status);
+    } else {
+      fsd_client_close(file);
+    }
   }
   if (problem != NULL) {
     complain(name, problem);
@@ -439,10 +463,19 @@ static void run_program(const char* const* arguments, size_t count) {
   }
 }
 
-void commands_init(void) {
+void commands_init(const struct program_startup* startup) {
+  own = startup;
+  const char* rest;
+  const struct namespace_entry* entry =
+      namespace_find(startup->entries, startup->entry_count, "/", &rest);
+  if (entry != NULL) {
+    root = entry->channel;
+  }
+  if (startup->directory != NULL) {
+    strlcpy(directory, startup->directory, sizeof(directory));
+  }
   struct fsd_attr attr;
-  has_filesystem =
-      fsd_client_stat(PROGRAM_SLOT_DIRECTORY, &attr) == FSD_SUCCESS;
+  has_filesystem = fsd_client_stat(root, &attr) == FSD_SUCCESS;
 }
 
 const char* commands_directory(void) {

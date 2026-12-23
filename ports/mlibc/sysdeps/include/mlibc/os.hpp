@@ -7,6 +7,8 @@
 #include <bits/ansi/timespec.h>
 #include <syscall.h>
 
+struct program_startup;
+
 namespace os {
 
 // Convert an error of the kernel or of a filesystem to an errno value.
@@ -18,6 +20,9 @@ uint64_t to_timeout(const struct timespec *time);
 
 // Find the page with the date. This must run before anything else keeps a capability.
 void open_clock();
+
+// Take over the namespace and current directory which the program was given.
+void open_files(const struct program_startup &startup);
 
 // Allocate zeroed memory at a multiple of the alignment, which is a power of two. Free it
 // with AnonFree. Returns an errno value.

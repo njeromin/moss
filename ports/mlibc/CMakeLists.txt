@@ -33,6 +33,7 @@ set(system_includes
     "${PROJECT_SOURCE_DIR}/common/include"
     "${PROJECT_SOURCE_DIR}/userspace/libs/libsyscall/include"
     "${PROJECT_SOURCE_DIR}/userspace/libs/libfsd/include"
+    "${PROJECT_SOURCE_DIR}/userspace/libs/libnamespace/include"
     "${PROJECT_SOURCE_DIR}/userspace/libs/libprogram/include"
     "${PROJECT_SOURCE_DIR}/userspace/libs/libserial/include")
 
@@ -79,6 +80,7 @@ add_library(mlibc_system STATIC
     "${PROJECT_SOURCE_DIR}/common/memory.c"
     "${userspace}/libs/libmoss/src/vm.c"
     "${userspace}/libs/libfsd/src/client.c"
+    "${userspace}/libs/libnamespace/src/namespace.c"
     "${userspace}/libs/libprogram/src/console.c"
     "${userspace}/libs/libprogram/src/program.c"
     "${userspace}/libs/libserial/src/client.c")

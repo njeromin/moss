@@ -1,30 +1,70 @@
 #include <program/console.h>
 
+#include <stdbool.h>
 #include <string.h>
 #include <syscall.h>
 
-// The arguments are sent as one message, each with its terminating null byte.
-static int send_arguments(uint32_t channel, const char* const* arguments,
-                          size_t count) {
-  char message[CHANNEL_MAX_MESSAGE_BYTES];
-  size_t size = 0;
-  if (count > PROGRAM_MAX_ARGUMENTS) {
-    return SYS_ERR_INVALID_ARG;
+// The message starts with this. After it come the arguments, the current directory and
+// the paths of the entries, each with its terminating null byte. The entries' channels are sent with it,
+// in the same order.
+struct startup_header {
+  uint32_t argument_count;
+  uint32_t entry_count;
+};
+
+struct startup_message {
+  size_t size;
+  char data[CHANNEL_MAX_MESSAGE_BYTES];
+};
+
+static bool add_text(struct startup_message* message, const char* text) {
+  size_t length = strlen(text) + 1;
+  if (length > sizeof(message->data) - message->size) {
+    return false;
   }
-  for (size_t i = 0; i < count; ++i) {
-    size_t length = strlen(arguments[i]) + 1;
-    if (length > sizeof(message) - size) {
+  memcpy(message->data + message->size, text, length);
+  message->size += length;
+  return true;
+}
+
+// The caller keeps the entries' channels if this fails.
+static int send_startup(uint32_t channel,
+                        const struct program_startup* startup) {
+  const struct startup_header header = {
+      .argument_count = (uint32_t)startup->argument_count,
+      .entry_count = (uint32_t)startup->entry_count,
+  };
+  struct startup_message message;
+  memcpy(message.data, &header, sizeof(header));
+  message.size = sizeof(header);
+  for (size_t i = 0; i < startup->argument_count; ++i) {
+    if (!add_text(&message, startup->arguments[i])) {
       return SYS_ERR_INVALID_ARG;
     }
-    memcpy(message + size, arguments[i], length);
-    size += length;
   }
-  return sys_channel_write(channel, message, size, NULL, 0);
+  if (startup->directory[0] != '/' || !add_text(&message, startup->directory)) {
+    return SYS_ERR_INVALID_ARG;
+  }
+  uint32_t channels[PROGRAM_MAX_ENTRIES];
+  for (size_t i = 0; i < startup->entry_count; ++i) {
+    const struct namespace_entry* entry = &startup->entries[i];
+    if (entry->path[0] != '/' || !add_text(&message, entry->path)) {
+      return SYS_ERR_INVALID_ARG;
+    }
+    channels[i] = entry->channel;
+  }
+  return sys_channel_write(channel, message.data, message.size, channels,
+                           startup->entry_count);
+}
+
+void program_close_entries(const struct program_startup* startup) {
+  for (size_t i = 0; i < startup->entry_count; ++i) {
+    sys_cap_delete(startup->entries[i].channel);
+  }
 }
 
 int program_start_console(const struct program* program, uint32_t console,
-                          uint32_t directory, uint32_t clock,
-                          const char* const* arguments, size_t count,
+                          uint32_t clock, const struct program_startup* startup,
                           uint32_t* ended) {
   uint32_t end;
   uint32_t program_end;
@@ -33,17 +73,17 @@ int program_start_console(const struct program* program, uint32_t console,
   if (err != SYS_OK) {
     program_destroy(program);
     sys_cap_delete(console);
-    sys_cap_delete(directory);
+    program_close_entries(startup);
     return err;
   }
-  err = send_arguments(end, arguments, count);
+  err = send_startup(end, startup);
+  if (err != SYS_OK) {
+    program_close_entries(startup);
+  }
   // Give all of them, whether or not something has failed.
   int results[] = {
-      program_give(program, program_end, PROGRAM_SLOT_ARGUMENTS),
+      program_give(program, program_end, PROGRAM_SLOT_STARTUP),
       program_give(program, console, PROGRAM_SLOT_CONSOLE),
-      directory != CAP_SLOT_NULL
-          ? program_give(program, directory, PROGRAM_SLOT_DIRECTORY)
-          : SYS_OK,
       clock != CAP_SLOT_NULL
           ? sys_cap_copy(clock, program->cnode, PROGRAM_SLOT_CLOCK,
                          CAP_RIGHT_READ, NULL)
@@ -65,25 +105,69 @@ int program_start_console(const struct program* program, uint32_t console,
   return SYS_OK;
 }
 
-int program_get_arguments(const char* arguments[PROGRAM_MAX_ARGUMENTS],
-                          size_t* count) {
+// Get the next text from a message which ends with a null byte, or NULL.
+static const char* next_text(const char* message, size_t size, size_t* at) {
+  if (*at == size) {
+    return NULL;
+  }
+  const char* text = message + *at;
+  *at += strlen(text) + 1;
+  return text;
+}
+
+static bool parse_startup(const char* message, size_t size,
+                          const uint32_t* channels, size_t channel_count,
+                          struct program_startup* startup) {
+  struct startup_header header;
+  if (size < sizeof(header) ||
+      (size > sizeof(header) && message[size - 1] != '\0')) {
+    return false;
+  }
+  memcpy(&header, message, sizeof(header));
+  if (header.argument_count > PROGRAM_MAX_ARGUMENTS ||
+      header.entry_count != channel_count) {
+    return false;
+  }
+  size_t at = sizeof(header);
+  for (size_t i = 0; i < header.argument_count; ++i) {
+    startup->arguments[i] = next_text(message, size, &at);
+    if (startup->arguments[i] == NULL) {
+      return false;
+    }
+  }
+  startup->directory = next_text(message, size, &at);
+  if (startup->directory == NULL || startup->directory[0] != '/') {
+    return false;
+  }
+  for (size_t i = 0; i < channel_count; ++i) {
+    const char* path = next_text(message, size, &at);
+    if (path == NULL || path[0] != '/') {
+      return false;
+    }
+    startup->entries[i] =
+        (struct namespace_entry){.path = path, .channel = channels[i]};
+  }
+  startup->argument_count = header.argument_count;
+  startup->entry_count = channel_count;
+  return at == size;
+}
+
+int program_get_startup(struct program_startup* startup) {
   static char message[CHANNEL_MAX_MESSAGE_BYTES];
+  uint32_t channels[PROGRAM_MAX_ENTRIES];
   size_t size;
-  size_t cap_count;
-  int err = sys_channel_read(PROGRAM_SLOT_ARGUMENTS, message, sizeof(message),
-                             &size, NULL, 0, &cap_count);
+  size_t channel_count;
+  int err = sys_channel_read(PROGRAM_SLOT_STARTUP, message, sizeof(message),
+                             &size, channels, PROGRAM_MAX_ENTRIES,
+                             &channel_count);
   if (err != SYS_OK) {
     return err;
   }
-  if (size != 0 && message[size - 1] != '\0') {
-    return SYS_ERR_INVALID_ARG;
-  }
-  *count = 0;
-  for (size_t at = 0; at < size; at += strlen(message + at) + 1) {
-    if (*count == PROGRAM_MAX_ARGUMENTS) {
-      return SYS_ERR_INVALID_ARG;
+  if (!parse_startup(message, size, channels, channel_count, startup)) {
+    for (size_t i = 0; i < channel_count; ++i) {
+      sys_cap_delete(channels[i]);
     }
-    arguments[(*count)++] = message + at;
+    return SYS_ERR_INVALID_ARG;
   }
   return SYS_OK;
 }

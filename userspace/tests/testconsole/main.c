@@ -32,14 +32,23 @@ static void echo(void) {
   }
 }
 
-static void read_file(void) {
+static void read_file(const struct program_startup* startup) {
+  const char* rest;
+  const struct namespace_entry* root =
+      namespace_find(startup->entries, startup->entry_count, "/", &rest);
+  uint32_t directory;
   uint32_t file;
   char data[64];
   size_t size;
-  if (fsd_client_open(PROGRAM_SLOT_DIRECTORY, "..", 0, &file, NULL) !=
-      FSD_ERR_ACCESS_DENIED) {
+  if (root == NULL) {
+    print("no root\n");
+  } else if (fsd_client_open(root->channel, "..", 0, &file, NULL) !=
+             FSD_ERR_ACCESS_DENIED) {
     print("can leave its directory\n");
-  } else if (fsd_client_open(PROGRAM_SLOT_DIRECTORY, "note", 0, &file, NULL) !=
+  } else if (fsd_client_open(root->channel, startup->directory,
+                             FSD_OPEN_DIRECTORY, &directory,
+                             NULL) != FSD_SUCCESS ||
+             fsd_client_open(directory, "note", 0, &file, NULL) !=
                  FSD_SUCCESS ||
              fsd_client_read(file, 0, data, sizeof(data), &size) !=
                  FSD_SUCCESS) {
@@ -50,22 +59,28 @@ static void read_file(void) {
 }
 
 int main(void) {
-  const char* arguments[PROGRAM_MAX_ARGUMENTS];
-  size_t count;
-  if (program_get_arguments(arguments, &count) != SYS_OK || count < 2) {
+  struct program_startup startup;
+  if (program_get_startup(&startup) != SYS_OK || startup.argument_count < 2) {
     return 1;
   }
-  const char* action = arguments[1];
+  const char* action = startup.arguments[1];
   if (strcmp(action, "arguments") == 0) {
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < startup.argument_count; ++i) {
       print("[");
-      print(arguments[i]);
+      print(startup.arguments[i]);
       print("]");
     }
   } else if (strcmp(action, "echo") == 0) {
     echo();
   } else if (strcmp(action, "file") == 0) {
-    read_file();
+    read_file(&startup);
+  } else if (strcmp(action, "names") == 0) {
+    print(startup.directory);
+    for (size_t i = 0; i < startup.entry_count; ++i) {
+      print("[");
+      print(startup.entries[i].path);
+      print("]");
+    }
   } else if (strcmp(action, "spin") == 0) {
     print("spinning\n");
     spin();
@@ -89,7 +104,7 @@ int main(void) {
     *(volatile unsigned*)16 = 0;
   } else if (strcmp(action, "hide") == 0) {
     // The shell takes this for its end.
-    sys_cap_delete(PROGRAM_SLOT_ARGUMENTS);
+    sys_cap_delete(PROGRAM_SLOT_STARTUP);
     spin();
   } else if (strcmp(action, "silent") == 0) {
     sys_cap_delete(PROGRAM_SLOT_CONSOLE);
