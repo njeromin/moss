@@ -149,6 +149,43 @@ int open_path(const char *path, unsigned flags, uint32_t *channel, struct fsd_at
 	return os::from_fsd(fsd_client_open(PROGRAM_SLOT_DIRECTORY, path, flags, channel, attr));
 }
 
+// Split a full path, and open the directory which it is in.
+int open_parent(char *path, uint32_t *channel, const char **name) {
+	if (!path[1])
+		return EBUSY; // The root is not in any.
+	char *slash = strrchr(path, '/');
+	*slash = 0;
+	*name = slash + 1;
+	struct fsd_attr attr;
+	return open_path(path, FSD_OPEN_DIRECTORY, channel, &attr);
+}
+
+// This fails if there is anything with that name. Files are open for writing.
+int create(const char *path, uint32_t type, uint32_t *channel, struct fsd_attr *attr) {
+	char parent[FSD_MAX_PATH_LEN];
+	uint32_t directory;
+	const char *name;
+	strcpy(parent, path);
+	if (int e = open_parent(parent, &directory, &name); e)
+		return e == EBUSY ? EEXIST : e;
+	int e = os::from_fsd(fsd_client_create(directory, name, type, channel, attr));
+	fsd_client_close(directory);
+	return e;
+}
+
+int remove(int directory, const char *path, uint32_t type) {
+	char full[FSD_MAX_PATH_LEN];
+	uint32_t parent;
+	const char *name;
+	if (int e = resolve_at(directory, path, full); e)
+		return e;
+	if (int e = open_parent(full, &parent, &name); e)
+		return e;
+	int e = os::from_fsd(fsd_client_unlink(parent, name, type));
+	fsd_client_close(parent);
+	return e;
+}
+
 void fill_stat(const struct fsd_attr *attr, struct stat *out) {
 	memset(out, 0, sizeof(*out));
 	mode_t type = S_IFREG;
@@ -162,6 +199,15 @@ void fill_stat(const struct fsd_attr *attr, struct stat *out) {
 	out->st_size = attr->size;
 	out->st_blksize = FRAME_SIZE;
 	out->st_blocks = (attr->size + 511) / 512;
+	int64_t seconds = attr->modified / 1000000000;
+	int64_t nanoseconds = attr->modified % 1000000000;
+	if (nanoseconds < 0) {
+		seconds--;
+		nanoseconds += 1000000000;
+	}
+	// The others are not known.
+	out->st_mtim = {.tv_sec = seconds, .tv_nsec = nanoseconds};
+	out->st_atim = out->st_ctim = out->st_mtim;
 }
 
 int check_transfer(const FileReference &file, int unwanted_mode) {
@@ -200,6 +246,8 @@ int from_fsd(int status) {
 		case FSD_ERR_NOT_SUPPORTED: return ENOTSUP;
 		case FSD_ERR_NAME_TOO_LONG: return ENAMETOOLONG;
 		case FSD_ERR_READ_ONLY: return EROFS;
+		case FSD_ERR_TOO_LARGE: return EFBIG;
+		case FSD_ERR_NOT_EMPTY: return ENOTEMPTY;
 		default: return EIO;
 	}
 }
@@ -209,6 +257,8 @@ int from_fsd(int status) {
 namespace mlibc {
 
 int Sysdeps<Openat>::operator()(int directory, const char *path, int flags, mode_t, int *fd) {
+	if ((flags & O_CREAT) && (flags & O_DIRECTORY))
+		return EINVAL;
 	void *memory;
 	if (int e = sysdep<AnonAllocate>(sizeof(File), &memory); e)
 		return e;
@@ -231,12 +281,17 @@ int Sysdeps<Openat>::operator()(int directory, const char *path, int flags, mode
 
 	struct fsd_attr attr;
 	int e = resolve_at(directory, path, file->path);
-	if (!e && (flags & O_CREAT)) {
-		// Files which exist can be opened even if none can be created.
-		e = open_path(file->path, fsd_flags & ~FSD_OPEN_CREATE, &file->channel, &attr);
-		if (!e && (flags & O_EXCL))
+	if (!e && (flags & O_CREAT) && (flags & O_EXCL)) {
+		// Report files which exist even if none can be created.
+		e = open_path(file->path, 0, &file->channel, &attr);
+		if (!e)
 			e = EEXIST;
 		else if (e == ENOENT)
+			e = create(file->path, FSD_NODE_FILE, &file->channel, &attr);
+	} else if (!e && (flags & O_CREAT)) {
+		// Files which exist can be opened even if none can be created.
+		e = open_path(file->path, fsd_flags & ~FSD_OPEN_CREATE, &file->channel, &attr);
+		if (e == ENOENT)
 			e = open_path(file->path, fsd_flags, &file->channel, &attr);
 	} else if (!e) {
 		e = open_path(file->path, fsd_flags, &file->channel, &attr);
@@ -339,6 +394,67 @@ int Sysdeps<Pwrite>::operator()(int fd, const void *buffer, size_t size, off_t o
 	return e;
 }
 
+int Sysdeps<Ftruncate>::operator()(int fd, off_t size) {
+	FileReference file{fd};
+	if (!file)
+		return EBADF;
+	if (file->is_console || file->is_directory || size < 0 || (file->flags & O_ACCMODE) == O_RDONLY)
+		return EINVAL;
+	return os::from_fsd(fsd_client_truncate(file->channel, size));
+}
+
+int Sysdeps<Mkdirat>::operator()(int directory, const char *path, mode_t) {
+	char full[FSD_MAX_PATH_LEN];
+	if (int e = resolve_at(directory, path, full); e)
+		return e;
+	return create(full, FSD_NODE_DIR, nullptr, nullptr);
+}
+
+int Sysdeps<Mkdir>::operator()(const char *path, mode_t mode) {
+	return sysdep<Mkdirat>(AT_FDCWD, path, mode);
+}
+
+int Sysdeps<Unlinkat>::operator()(int directory, const char *path, int flags) {
+	if (flags & ~AT_REMOVEDIR)
+		return EINVAL;
+	return remove(directory, path, (flags & AT_REMOVEDIR) ? FSD_NODE_DIR : FSD_NODE_FILE);
+}
+
+int Sysdeps<Renameat>::operator()(int old_directory, const char *old_path, int new_directory, const char *new_path) {
+	char from[FSD_MAX_PATH_LEN];
+	char to[FSD_MAX_PATH_LEN];
+	if (int e = resolve_at(old_directory, old_path, from); e)
+		return e;
+	if (int e = resolve_at(new_directory, new_path, to); e)
+		return e;
+	if (!from[1] || !to[1])
+		return EBUSY; // The root stays where it is.
+	return os::from_fsd(fsd_client_rename(PROGRAM_SLOT_DIRECTORY, from, to));
+}
+
+int Sysdeps<Rename>::operator()(const char *old_path, const char *new_path) {
+	return sysdep<Renameat>(AT_FDCWD, old_path, AT_FDCWD, new_path);
+}
+
+int Sysdeps<Fsync>::operator()(int fd) {
+	FileReference file{fd};
+	if (!file)
+		return EBADF;
+	return file->is_console ? EINVAL : os::from_fsd(fsd_client_sync(file->channel));
+}
+
+int Sysdeps<Fdatasync>::operator()(int fd) {
+	return sysdep<Fsync>(fd);
+}
+
+void Sysdeps<Sync>::operator()() {
+	fsd_client_sync(PROGRAM_SLOT_DIRECTORY);
+}
+
+int Sysdeps<Rmdir>::operator()(const char *path) {
+	return sysdep<Unlinkat>(AT_FDCWD, path, AT_REMOVEDIR);
+}
+
 int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *new_offset) {
 	FileReference file{fd};
 	if (!file)
@@ -408,7 +524,10 @@ int Sysdeps<Access>::operator()(const char *path, int mode) {
 	struct fsd_attr attr;
 	if (int e = resolve_at(AT_FDCWD, path, full); e)
 		return e;
-	if (int e = open_path(full, (mode & W_OK) ? FSD_OPEN_WRITE : 0, &channel, &attr); e)
+	int e = open_path(full, (mode & W_OK) ? FSD_OPEN_WRITE : 0, &channel, &attr);
+	if (e == EISDIR) // Only files are opened for writing.
+		e = open_path(full, 0, &channel, &attr);
+	if (e)
 		return e;
 	fsd_client_close(channel);
 	return (mode & X_OK) && !(attr.permissions & 0111) ? EACCES : 0;

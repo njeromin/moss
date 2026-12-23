@@ -16,7 +16,8 @@ struct OsSysdepTags :
 	// Time
 	ClockGet, ClockGetres, Sleep,
 	// Files
-	Open, Openat, Read, Write, Pread, Pwrite, Seek, Close, Isatty, Stat, Access,
+	Open, Openat, Read, Write, Pread, Pwrite, Ftruncate, Mkdir, Mkdirat, Rmdir, Unlinkat,
+	Rename, Renameat, Fsync, Fdatasync, Sync, Seek, Close, Isatty, Stat, Access,
 	Dup, Dup2, Fcntl, OpenDir, ReadEntries, GetCwd, Chdir, Fchdir
 {};
 

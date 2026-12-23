@@ -2,89 +2,10 @@
 
 #include <string.h>
 #include "cache.h"
+#include "layout.h"
 
-// Structures on the disk are little-endian.
-_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
-               "big-endian machines need conversions");
-
-#define SUPERBLOCK_OFFSET 1024
 #define MAGIC 0xef53
-#define STATE_CLEAN 0x1
 #define FEATURE_INCOMPAT_FILETYPE 0x2
-#define MIN_INODE_SIZE 128
-#define MAX_BLOCK_SIZE 4096
-#define DIRECT_COUNT 12
-
-// Only the part which is used.
-struct superblock {
-  uint32_t inode_count;
-  uint32_t block_count;
-  uint32_t unused1[3];
-  uint32_t first_block;
-  uint32_t log_block_size;
-  uint32_t unused2;
-  uint32_t blocks_per_group;
-  uint32_t unused3;
-  uint32_t inodes_per_group;
-  uint32_t unused4[3];
-  uint16_t magic;
-  uint16_t state;
-  uint32_t unused5[4];
-  uint32_t revision;
-  uint32_t unused6[2];
-  uint16_t inode_size;
-  uint16_t unused7;
-  uint32_t features_compat;
-  uint32_t features_incompat;
-  uint32_t features_read_only;
-};
-
-_Static_assert(offsetof(struct superblock, magic) == 56 &&
-                   offsetof(struct superblock, features_read_only) == 100,
-               "matches the disk");
-
-struct group {
-  uint32_t block_bitmap;
-  uint32_t inode_bitmap;
-  uint32_t inode_table;
-  uint32_t unused[5];
-};
-
-_Static_assert(sizeof(struct group) == 32, "matches the disk");
-
-struct disk_inode {
-  uint16_t mode;
-  uint16_t uid;
-  uint32_t size;
-  uint32_t unused1[8];
-  uint32_t pointers[EXT2_POINTER_COUNT];
-  uint32_t unused2[2];
-  uint32_t size_high;  // For files. Directories use it for something else.
-  uint32_t unused3[4];
-};
-
-_Static_assert(offsetof(struct disk_inode, pointers) == 40 &&
-                   sizeof(struct disk_inode) == MIN_INODE_SIZE,
-               "matches the disk");
-
-struct entry_header {
-  uint32_t inode;  // Zero if unused.
-  uint16_t length;
-  uint8_t name_length;
-  uint8_t type;
-};
-
-_Static_assert(sizeof(struct entry_header) == 8, "matches the disk");
-
-struct entry {
-  struct entry_header header;
-  const char* name;  // Not null-terminated.
-};
-
-// Blocks before the first one and after the last one are never valid.
-static bool block_valid(const struct ext2* fs, uint64_t block) {
-  return block >= fs->first_block && block < fs->block_count;
-}
 
 int ext2_mount(struct ext2* fs, uint64_t disk_size) {
   struct superblock super;
@@ -110,11 +31,13 @@ int ext2_mount(struct ext2* fs, uint64_t disk_size) {
       .first_block = super.first_block,
       .block_count = super.block_count,
       .inode_count = super.inode_count,
+      .blocks_per_group = super.blocks_per_group,
       .inodes_per_group = super.inodes_per_group,
       .inode_size = has_features ? super.inode_size : MIN_INODE_SIZE,
+      .first_inode = has_features ? super.first_inode : 11,
       .has_types = has_features &&
                    (super.features_incompat & FEATURE_INCOMPAT_FILETYPE) != 0,
-      .clean = (super.state & STATE_CLEAN) != 0,
+      .clean = (super.state & (STATE_CLEAN | STATE_ERRORS)) == STATE_CLEAN,
   };
   if (fs->first_block != (fs->block_size == 1024 ? 1 : 0) ||
       fs->block_count <= fs->first_block ||
@@ -130,6 +53,7 @@ int ext2_mount(struct ext2* fs, uint64_t disk_size) {
   if (fs->inode_count > groups * fs->inodes_per_group) {
     return FSD_ERR_CORRUPT;
   }
+  fs->group_count = (uint32_t)groups;
 
   struct ext2_inode root;
   err = ext2_get_inode(fs, EXT2_ROOT_INODE, &root);
@@ -152,44 +76,78 @@ static uint32_t node_type(uint16_t mode) {
   }
 }
 
-int ext2_get_inode(const struct ext2* fs, uint32_t number,
-                   struct ext2_inode* inode) {
+int ext2_read_group(const struct ext2* fs, uint32_t number,
+                    struct group* group) {
+  // The table of groups follows the block with the superblock.
+  uint64_t offset = ((uint64_t)fs->first_block + 1) * fs->block_size +
+                    (uint64_t)number * sizeof(*group);
+  return block_valid(fs, offset / fs->block_size)
+             ? cache_read(offset, group, sizeof(*group))
+             : FSD_ERR_CORRUPT;
+}
+
+int ext2_find_inode(const struct ext2* fs, uint32_t number,
+                    uint64_t* position) {
   if (number == 0 || number > fs->inode_count) {
     return FSD_ERR_CORRUPT;
   }
-  uint32_t index = (number - 1) % fs->inodes_per_group;
-
-  // The table of groups follows the block with the superblock.
-  uint64_t group_offset =
-      ((uint64_t)fs->first_block + 1) * fs->block_size +
-      (uint64_t)((number - 1) / fs->inodes_per_group) * sizeof(struct group);
-  if (!block_valid(fs, group_offset / fs->block_size)) {
-    return FSD_ERR_CORRUPT;
-  }
   struct group group;
-  int err = cache_read(group_offset, &group, sizeof(group));
+  int err = ext2_read_group(fs, (number - 1) / fs->inodes_per_group, &group);
   if (err != FSD_SUCCESS) {
     return err;
   }
-
-  uint64_t inode_offset = (uint64_t)index * fs->inode_size;
+  uint64_t offset =
+      (uint64_t)((number - 1) % fs->inodes_per_group) * fs->inode_size;
   if (!block_valid(fs, group.inode_table) ||
-      !block_valid(fs, group.inode_table + inode_offset / fs->block_size)) {
+      !block_valid(fs, group.inode_table + offset / fs->block_size)) {
     return FSD_ERR_CORRUPT;
   }
-  struct disk_inode disk_inode;
-  err = cache_read((uint64_t)group.inode_table * fs->block_size + inode_offset,
-                   &disk_inode, sizeof(disk_inode));
+  *position = (uint64_t)group.inode_table * fs->block_size + offset;
+  return FSD_SUCCESS;
+}
+
+int ext2_read_inode(const struct ext2* fs, uint32_t number,
+                    struct disk_inode* inode, uint64_t* position) {
+  int err = ext2_find_inode(fs, number, position);
   if (err != FSD_SUCCESS) {
     return err;
   }
-  if (disk_inode.mode == 0) {
-    return FSD_ERR_CORRUPT;  // Something refers to an unused one.
+  memset(inode, 0, sizeof(*inode));
+  err = cache_read(
+      *position, inode,
+      fs->inode_size < sizeof(*inode) ? MIN_INODE_SIZE : sizeof(*inode));
+  if (err == FSD_SUCCESS && inode->mode == 0) {
+    err = FSD_ERR_CORRUPT;  // Something refers to an unused one.
   }
+  return err;
+}
 
+static int64_t modify_time(const struct disk_inode* inode) {
+  const int64_t second = 1000000000;
+  int64_t seconds = (int32_t)inode->modify_time;
+  int64_t nanoseconds = 0;
+  if (inode->extra_size >= sizeof(*inode) - MIN_INODE_SIZE) {
+    seconds += (int64_t)(inode->modify_time_extra & 3) << 32;
+    nanoseconds = inode->modify_time_extra >> 2;
+  }
+  // The disk can have later dates than this.
+  return seconds < INT64_MAX / second - 1 ? seconds * second + nanoseconds
+                                          : INT64_MAX;
+}
+
+int ext2_get_inode(const struct ext2* fs, uint32_t number,
+                   struct ext2_inode* inode) {
+  struct disk_inode disk_inode;
+  uint64_t position;
+  int err = ext2_read_inode(fs, number, &disk_inode, &position);
+  if (err != FSD_SUCCESS) {
+    return err;
+  }
   inode->type = node_type(disk_inode.mode);
   inode->permissions = disk_inode.mode & 07777;
+  inode->links = disk_inode.links;
   inode->size = disk_inode.size;
+  inode->modified = modify_time(&disk_inode);
   memcpy(inode->pointers, disk_inode.pointers, sizeof(inode->pointers));
   if (inode->type == FSD_NODE_FILE) {
     inode->size |= (uint64_t)disk_inode.size_high << 32;
@@ -201,47 +159,60 @@ int ext2_get_inode(const struct ext2* fs, uint32_t number,
   return FSD_SUCCESS;
 }
 
-// Find a block of a file on the disk. It is zero for a hole, which was never
-// written to.
-static int map_block(const struct ext2* fs, const struct ext2_inode* inode,
-                     uint64_t index, uint32_t* block) {
-  if (index < DIRECT_COUNT) {
-    *block = inode->pointers[index];
-    return *block == 0 || block_valid(fs, *block) ? FSD_SUCCESS
-                                                  : FSD_ERR_CORRUPT;
+int ext2_find_path(const struct ext2* fs, uint64_t block_index,
+                   struct block_path* path) {
+  if (block_index < DIRECT_COUNT) {
+    *path = (struct block_path){.index = {(uint32_t)block_index}};
+    return FSD_SUCCESS;
   }
-  index -= DIRECT_COUNT;
+  block_index -= DIRECT_COUNT;
 
   // The last three pointers lead to trees of one, two and three levels.
   uint32_t fanout = fs->block_size / sizeof(uint32_t);
   uint64_t span = fanout;
   uint32_t levels = 1;
-  while (index >= span) {
-    index -= span;
+  while (block_index >= span) {
+    block_index -= span;
     span *= fanout;
-    if (++levels > 3) {
+    if (++levels > MAX_LEVELS) {
       return FSD_ERR_CORRUPT;
     }
   }
-  *block = inode->pointers[DIRECT_COUNT + levels - 1];
-  for (;;) {
+  path->levels = levels;
+  path->index[0] = DIRECT_COUNT + levels - 1;
+  for (uint32_t i = levels; i != 0; --i) {
+    path->index[i] = block_index % fanout;
+    block_index /= fanout;
+  }
+  return FSD_SUCCESS;
+}
+
+// Find a block of a file on the disk. It is zero for a hole, which was never
+// written to.
+static int map_block(const struct ext2* fs, const struct ext2_inode* inode,
+                     uint64_t index, uint32_t* block) {
+  struct block_path path;
+  int err = ext2_find_path(fs, index, &path);
+  if (err != FSD_SUCCESS) {
+    return err;
+  }
+  *block = inode->pointers[path.index[0]];
+  for (uint32_t level = 0;; ++level) {
     if (*block == 0) {
       return FSD_SUCCESS;
     }
     if (!block_valid(fs, *block)) {
       return FSD_ERR_CORRUPT;
     }
-    if (levels-- == 0) {
+    if (level == path.levels) {
       return FSD_SUCCESS;
     }
-    span /= fanout;
-    int err = cache_read((uint64_t)*block * fs->block_size +
-                             index / span * sizeof(uint32_t),
-                         block, sizeof(*block));
+    err = cache_read((uint64_t)*block * fs->block_size +
+                         path.index[level + 1] * sizeof(uint32_t),
+                     block, sizeof(*block));
     if (err != FSD_SUCCESS) {
       return err;
     }
-    index %= span;
   }
 }
 
@@ -286,22 +257,19 @@ int ext2_read(const struct ext2* fs, const struct ext2_inode* inode,
 // The block of a directory which is being searched.
 static _Alignas(struct entry_header) uint8_t directory_block[MAX_BLOCK_SIZE];
 
-static int load_directory_block(const struct ext2* fs,
-                                const struct ext2_inode* directory,
-                                uint64_t index) {
-  uint32_t block;
-  int err = map_block(fs, directory, index, &block);
+int ext2_load_entries(const struct ext2* fs, const struct ext2_inode* directory,
+                      uint64_t index, uint32_t* block) {
+  int err = map_block(fs, directory, index, block);
   if (err != FSD_SUCCESS) {
     return err;
   }
-  return block == 0 ? FSD_ERR_CORRUPT
-                    : cache_read((uint64_t)block * fs->block_size,
-                                 directory_block, fs->block_size);
+  return *block == 0 ? FSD_ERR_CORRUPT
+                     : cache_read((uint64_t)*block * fs->block_size,
+                                  directory_block, fs->block_size);
 }
 
-// Get the entry at an offset in the loaded block. Entries never cross blocks.
-static int get_entry(const struct ext2* fs, uint32_t offset,
-                     struct entry* entry) {
+int ext2_get_entry(const struct ext2* fs, uint32_t offset,
+                   struct entry* entry) {
   uint32_t space = fs->block_size - offset;
   if (space < sizeof(entry->header)) {
     return FSD_ERR_CORRUPT;
@@ -335,14 +303,15 @@ int ext2_lookup(const struct ext2* fs, const struct ext2_inode* directory,
   size_t name_length = strlen(name);
   uint64_t blocks = directory->size / fs->block_size;
   for (uint64_t i = 0; i < blocks; ++i) {
-    int err = load_directory_block(fs, directory, i);
+    uint32_t block;
+    int err = ext2_load_entries(fs, directory, i, &block);
     if (err != FSD_SUCCESS) {
       return err;
     }
     struct entry entry;
     for (uint32_t offset = 0; offset < fs->block_size;
          offset += entry.header.length) {
-      err = get_entry(fs, offset, &entry);
+      err = ext2_get_entry(fs, offset, &entry);
       if (err != FSD_SUCCESS) {
         return err;
       }
@@ -360,13 +329,13 @@ static int entry_type(const struct ext2* fs, const struct entry* entry,
                       uint32_t* type) {
   if (fs->has_types && entry->header.type != 0) {
     switch (entry->header.type) {
-      case 1:
+      case ENTRY_FILE:
         *type = FSD_NODE_FILE;
         break;
-      case 2:
+      case ENTRY_DIRECTORY:
         *type = FSD_NODE_DIR;
         break;
-      case 7:
+      case ENTRY_SYMLINK:
         *type = FSD_NODE_SYMLINK;
         break;
       default:
@@ -383,7 +352,7 @@ static int entry_type(const struct ext2* fs, const struct entry* entry,
   return err;
 }
 
-static bool is_dot(const struct entry* entry) {
+bool ext2_is_dot(const struct entry* entry) {
   uint32_t length = entry->header.name_length;
   return entry->name[0] == '.' &&
          (length == 1 || (length == 2 && entry->name[1] == '.'));
@@ -400,14 +369,15 @@ int ext2_list(const struct ext2* fs, const struct ext2_inode* directory,
   // look for the first entry which is not before it.
   while (*cookie < directory->size && *count < max_entries) {
     uint64_t index = *cookie / fs->block_size;
-    int err = load_directory_block(fs, directory, index);
+    uint32_t block;
+    int err = ext2_load_entries(fs, directory, index, &block);
     if (err != FSD_SUCCESS) {
       return err;
     }
     struct entry entry;
     for (uint32_t offset = 0; offset < fs->block_size && *count < max_entries;
          offset += entry.header.length) {
-      err = get_entry(fs, offset, &entry);
+      err = ext2_get_entry(fs, offset, &entry);
       if (err != FSD_SUCCESS) {
         return err;
       }
@@ -420,7 +390,7 @@ int ext2_list(const struct ext2* fs, const struct ext2_inode* directory,
         continue;
       }
       *cookie = position + entry.header.length;
-      if (entry.header.inode == 0 || is_dot(&entry)) {
+      if (entry.header.inode == 0 || ext2_is_dot(&entry)) {
         continue;
       }
       struct fsd_dirent* out = &entries[*count];

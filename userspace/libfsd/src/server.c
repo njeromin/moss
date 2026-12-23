@@ -92,7 +92,8 @@ static void fsd_client_uncharge(struct fsd_client* client) {
 // reference to the node.
 static int fsd_server_add_connection(struct fsd_server* server,
                                      uint32_t channel_slot, void* node,
-                                     bool is_dir, struct fsd_client* client,
+                                     bool is_dir, bool writable,
+                                     struct fsd_client* client,
                                      bool new_client) {
   struct fsd_connection* conn = malloc(sizeof(*conn));
   if (conn == NULL) {
@@ -124,6 +125,7 @@ static int fsd_server_add_connection(struct fsd_server* server,
       .channel_slot = channel_slot,
       .node = node,
       .is_dir = is_dir,
+      .writable = writable,
   };
   if (conn->next != NULL) {
     conn->next->prev = conn;
@@ -163,7 +165,7 @@ int fsd_server_init(struct fsd_server* server, const struct fsd_ops* ops,
     return FSD_ERR_NO_SPACE;
   }
   return fsd_server_add_connection(server, root_channel_slot, root_node, true,
-                                   NULL, true);
+                                   false, NULL, true);
 }
 
 static void fsd_server_handle_open(struct fsd_server* server,
@@ -199,6 +201,9 @@ static void fsd_server_handle_open(struct fsd_server* server,
               (FSD_OPEN_WRITE | FSD_OPEN_CREATE | FSD_OPEN_TRUNCATE)) &&
              server->ops->write == NULL) {
     status = FSD_ERR_READ_ONLY;
+  } else if ((req->flags & FSD_OPEN_TRUNCATE) &&
+             !(req->flags & FSD_OPEN_WRITE)) {
+    status = FSD_ERR_INVALID_ARG;
   }
 
   while (status == FSD_SUCCESS && path_ptr != NULL) {
@@ -258,6 +263,14 @@ static void fsd_server_handle_open(struct fsd_server* server,
       !curr_is_dir) {
     status = FSD_ERR_NOT_DIR;
   }
+  if (status == FSD_SUCCESS && (req->flags & FSD_OPEN_WRITE) && curr_is_dir) {
+    status = FSD_ERR_IS_DIR;
+  }
+  if (status == FSD_SUCCESS && (req->flags & FSD_OPEN_TRUNCATE)) {
+    status = server->ops->truncate != NULL
+                 ? server->ops->truncate(server->fs_ctx, curr_node, 0)
+                 : FSD_ERR_NOT_SUPPORTED;
+  }
 
   // Obtain node attributes
   struct fsd_open_resp resp;
@@ -273,7 +286,9 @@ static void fsd_server_handle_open(struct fsd_server* server,
       owns_node = true;
     }
     status = fsd_server_add_connection(server, client_cap, curr_node,
-                                       curr_is_dir, conn->client,
+                                       curr_is_dir,
+                                       (req->flags & FSD_OPEN_WRITE) != 0,
+                                       conn->client,
                                        (req->flags & FSD_OPEN_NEW_CLIENT) != 0);
     if (status == FSD_SUCCESS) {
       client_cap = 0;
@@ -362,6 +377,12 @@ static void fsd_server_handle_write(struct fsd_server* server,
   if (server->ops->write == NULL) {
     fsd_server_send_reply(conn, hdr->txid, hdr->opcode, FSD_ERR_READ_ONLY, NULL,
                           0);
+    return;
+  }
+
+  if (!conn->writable) {
+    fsd_server_send_reply(conn, hdr->txid, hdr->opcode, FSD_ERR_ACCESS_DENIED,
+                          NULL, 0);
     return;
   }
 
@@ -512,6 +533,7 @@ static void fsd_server_handle_create(struct fsd_server* server,
   if (client_cap != 0) {
     int bind_err = fsd_server_add_connection(server, client_cap, new_node,
                                              req->type == FSD_NODE_DIR,
+                                             req->type != FSD_NODE_DIR,
                                              conn->client, false);
     if (bind_err != FSD_SUCCESS) {
       fsd_server_release(server, new_node);
@@ -552,7 +574,8 @@ static void fsd_server_handle_unlink(struct fsd_server* server,
     return;
   }
 
-  int err = server->ops->unlink(server->fs_ctx, conn->node, req->name);
+  int err = server->ops->unlink(server->fs_ctx, conn->node, req->name,
+                                req->type == FSD_NODE_DIR);
   if (err != FSD_SUCCESS) {
     fsd_server_send_reply(conn, hdr->txid, hdr->opcode, err, NULL, 0);
     return;
@@ -588,6 +611,12 @@ static void fsd_server_handle_truncate(struct fsd_server* server,
     return;
   }
 
+  if (!conn->writable) {
+    fsd_server_send_reply(conn, hdr->txid, hdr->opcode, FSD_ERR_ACCESS_DENIED,
+                          NULL, 0);
+    return;
+  }
+
   int err = server->ops->truncate(server->fs_ctx, conn->node, req->size);
   if (err != FSD_SUCCESS) {
     fsd_server_send_reply(conn, hdr->txid, hdr->opcode, err, NULL, 0);
@@ -598,6 +627,89 @@ static void fsd_server_handle_truncate(struct fsd_server* server,
   resp.new_size = req->size;
   fsd_server_send_reply(conn, hdr->txid, hdr->opcode, FSD_SUCCESS, &resp,
                         sizeof(resp));
+}
+
+// Find the directory which the last component of a path is in. It comes with its own
+// reference.
+static int fsd_server_find_parent(struct fsd_server* server, void* node,
+                                  const char path[FSD_MAX_PATH_LEN],
+                                  void** out_parent,
+                                  char name[FSD_MAX_NAME_LEN]) {
+  if (strnlen(path, FSD_MAX_PATH_LEN) == FSD_MAX_PATH_LEN) {
+    return FSD_ERR_INVALID_ARG;
+  }
+  const char* remaining = NULL;
+  int status =
+      fsd_path_next_component(path, name, FSD_MAX_NAME_LEN, &remaining);
+  if (status <= 0) {
+    return status == 0 ? FSD_ERR_INVALID_ARG : status;
+  }
+  if (server->ops->lookup == NULL) {
+    return FSD_ERR_NOT_SUPPORTED;
+  }
+  fsd_server_retain(server, node);
+  status = FSD_SUCCESS;
+  while (status == FSD_SUCCESS && remaining != NULL) {
+    if (strcmp(name, "..") == 0) {
+      status = FSD_ERR_ACCESS_DENIED;
+    } else if (strcmp(name, ".") != 0) {
+      void* next = NULL;
+      bool is_dir = false;
+      status = server->ops->lookup(server->fs_ctx, node, name, &next, &is_dir);
+      if (status == FSD_SUCCESS) {
+        fsd_server_release(server, node);
+        node = next;
+        status = is_dir ? FSD_SUCCESS : FSD_ERR_NOT_DIR;
+      }
+    }
+    if (status == FSD_SUCCESS) {
+      int found = fsd_path_next_component(remaining, name, FSD_MAX_NAME_LEN,
+                                          &remaining);
+      status = found > 0 ? FSD_SUCCESS : found;
+    }
+  }
+  if (status == FSD_SUCCESS && !fsd_name_valid(name)) {
+    status = FSD_ERR_INVALID_ARG;
+  }
+  if (status != FSD_SUCCESS) {
+    fsd_server_release(server, node);
+    return status;
+  }
+  *out_parent = node;
+  return FSD_SUCCESS;
+}
+
+static int fsd_server_rename(struct fsd_server* server,
+                             struct fsd_connection* conn,
+                             const uint8_t* payload, size_t payload_len) {
+  if (!conn->is_dir) {
+    return FSD_ERR_NOT_DIR;
+  }
+  if (payload_len < sizeof(struct fsd_rename_req)) {
+    return FSD_ERR_INVALID_ARG;
+  }
+  if (server->ops->rename == NULL) {
+    return FSD_ERR_READ_ONLY;
+  }
+  const struct fsd_rename_req* req = (const struct fsd_rename_req*)payload;
+  void* parent;
+  void* new_parent;
+  char name[FSD_MAX_NAME_LEN];
+  char new_name[FSD_MAX_NAME_LEN];
+  int status =
+      fsd_server_find_parent(server, conn->node, req->path, &parent, name);
+  if (status != FSD_SUCCESS) {
+    return status;
+  }
+  status = fsd_server_find_parent(server, conn->node, req->new_path,
+                                  &new_parent, new_name);
+  if (status == FSD_SUCCESS) {
+    status = server->ops->rename(server->fs_ctx, parent, name, new_parent,
+                                 new_name);
+    fsd_server_release(server, new_parent);
+  }
+  fsd_server_release(server, parent);
+  return status;
 }
 
 // Handle the next message of a connection, or close it if it is finished. Returns
@@ -674,6 +786,20 @@ static bool fsd_server_dispatch_message(struct fsd_server* server,
     case FSD_OP_TRUNCATE:
       {
         fsd_server_handle_truncate(server, conn, hdr, payload, payload_len);
+        break;
+      }
+    case FSD_OP_RENAME:
+      {
+        int status = fsd_server_rename(server, conn, payload, payload_len);
+        fsd_server_send_reply(conn, hdr->txid, hdr->opcode, status, NULL, 0);
+        break;
+      }
+    case FSD_OP_SYNC:
+      {
+        int status = server->ops->sync != NULL
+                         ? server->ops->sync(server->fs_ctx)
+                         : FSD_SUCCESS;
+        fsd_server_send_reply(conn, hdr->txid, hdr->opcode, status, NULL, 0);
         break;
       }
     case FSD_OP_CLOSE:

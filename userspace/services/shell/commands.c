@@ -22,7 +22,7 @@ static const char* describe(int status) {
     case FSD_ERR_IS_DIR:
       return "is a directory";
     case FSD_ERR_IO:
-      return "cannot read the disk";
+      return "cannot use the disk";
     case FSD_ERR_NOT_SUPPORTED:
       return "links and special files are not supported";
     case FSD_ERR_NAME_TOO_LONG:
@@ -32,7 +32,17 @@ static const char* describe(int status) {
     case FSD_ERR_CORRUPT:
       return "the filesystem is damaged";
     case FSD_ERR_NO_SPACE:
-      return "not enough memory";
+      return "not enough space";
+    case FSD_ERR_ALREADY_EXISTS:
+      return "already exists";
+    case FSD_ERR_NOT_EMPTY:
+      return "directory is not empty";
+    case FSD_ERR_READ_ONLY:
+      return "the disk cannot be written to";
+    case FSD_ERR_ACCESS_DENIED:
+      return "is protected";
+    case FSD_ERR_TOO_LARGE:
+      return "file is too large";
     default:
       return "cannot be used";
   }
@@ -46,6 +56,19 @@ static void complain(const char* name, const char* problem) {
   console_print("\n");
 }
 
+// Get the full path for one given by the user, or explain why not.
+static bool resolve(const char* path, char full_path[FSD_MAX_PATH_LEN]) {
+  if (!has_filesystem) {
+    complain(path, "there is no filesystem");
+    return false;
+  }
+  if (text_resolve(directory, path, full_path, FSD_MAX_PATH_LEN) != 0) {
+    complain(path, "name is too long");
+    return false;
+  }
+  return true;
+}
+
 // Open a path given by the user, or explain why not. Also gives the full path if
 // there is somewhere to put it.
 static bool open(const char* path, uint32_t flags, uint32_t* channel,
@@ -54,12 +77,7 @@ static bool open(const char* path, uint32_t flags, uint32_t* channel,
   if (full_path == NULL) {
     full_path = buffer;
   }
-  if (!has_filesystem) {
-    complain(path, "there is no filesystem");
-    return false;
-  }
-  if (text_resolve(directory, path, full_path, FSD_MAX_PATH_LEN) != 0) {
-    complain(path, "name is too long");
+  if (!resolve(path, full_path)) {
     return false;
   }
   int status =
@@ -181,12 +199,190 @@ static void do_pwd(const char* const* arguments, size_t count) {
   console_print("\n");
 }
 
+// Separate the last name of a full path from its directory. Returns NULL for the root.
+static char* split(char* path) {
+  char* name = NULL;
+  for (char* c = path; *c != '\0'; ++c) {
+    if (*c == '/') {
+      name = c + 1;
+    }
+  }
+  if (name == NULL || *name == '\0') {
+    return NULL;
+  }
+  name[-1] = '\0';
+  return name;
+}
+
+// Create or remove each of the paths.
+static void change_each(const char* const* arguments, size_t count,
+                        bool create, uint32_t type) {
+  for (size_t i = 1; i < count; ++i) {
+    char path[FSD_MAX_PATH_LEN];
+    uint32_t parent;
+    if (!resolve(arguments[i], path)) {
+      continue;
+    }
+    const char* name = split(path);
+    int status = FSD_ERR_INVALID_ARG;
+    if (name != NULL) {
+      status = fsd_client_open(PROGRAM_SLOT_DIRECTORY, path, FSD_OPEN_DIRECTORY,
+                               &parent, NULL);
+      if (status == FSD_SUCCESS) {
+        status = create ? fsd_client_create(parent, name, type, NULL, NULL)
+                        : fsd_client_unlink(parent, name, type);
+        fsd_client_close(parent);
+      }
+    }
+    if (status != FSD_SUCCESS) {
+      complain(arguments[i], describe(status));
+    }
+  }
+}
+
+static void do_mkdir(const char* const* arguments, size_t count) {
+  change_each(arguments, count, true, FSD_NODE_DIR);
+}
+
+static void do_rm(const char* const* arguments, size_t count) {
+  change_each(arguments, count, false, FSD_NODE_FILE);
+}
+
+static void do_rmdir(const char* const* arguments, size_t count) {
+  change_each(arguments, count, false, FSD_NODE_DIR);
+}
+
+// Get the full paths for a command with a source and a destination. If the destination
+// is a directory, use the name of the source in there.
+static bool get_paths(const char* const* arguments, size_t count,
+                      char from[FSD_MAX_PATH_LEN], char to[FSD_MAX_PATH_LEN]) {
+  if (count != 3) {
+    complain(arguments[0], "give what there is, and where it should go");
+    return false;
+  }
+  if (!resolve(arguments[1], from) || !resolve(arguments[2], to)) {
+    return false;
+  }
+  uint32_t channel;
+  if (fsd_client_open(PROGRAM_SLOT_DIRECTORY, to, FSD_OPEN_DIRECTORY, &channel,
+                      NULL) != FSD_SUCCESS) {
+    return true;
+  }
+  fsd_client_close(channel);
+  char copy[FSD_MAX_PATH_LEN];
+  char target[FSD_MAX_PATH_LEN];
+  strlcpy(copy, from, sizeof(copy));
+  strlcpy(target, to, sizeof(target));
+  const char* name = split(copy);
+  if (name != NULL &&
+      text_resolve(target, name, to, FSD_MAX_PATH_LEN) != 0) {
+    complain(arguments[2], "name is too long");
+    return false;
+  }
+  return true;
+}
+
+static void do_mv(const char* const* arguments, size_t count) {
+  char from[FSD_MAX_PATH_LEN];
+  char to[FSD_MAX_PATH_LEN];
+  if (!get_paths(arguments, count, from, to)) {
+    return;
+  }
+  int status = fsd_client_rename(PROGRAM_SLOT_DIRECTORY, from, to);
+  if (status == FSD_ERR_INVALID_ARG) {
+    complain(arguments[1], "cannot be moved there");
+  } else if (status != FSD_SUCCESS) {
+    // It may be about either of them.
+    uint32_t channel;
+    bool missing = status == FSD_ERR_NOT_FOUND &&
+                   fsd_client_open(PROGRAM_SLOT_DIRECTORY, from, 0, &channel,
+                                   NULL) == FSD_SUCCESS;
+    if (missing) {
+      fsd_client_close(channel);
+    }
+    complain(arguments[missing || status != FSD_ERR_NOT_FOUND ? 2 : 1],
+             describe(status));
+  }
+}
+
+static int copy_data(uint32_t from, uint32_t to, bool* interrupted) {
+  static uint8_t data[FSD_MAX_PAYLOAD_LEN];
+  uint64_t offset = 0;
+  for (;;) {
+    *interrupted = console_interrupted();
+    size_t size = 0;
+    int status = *interrupted
+                     ? FSD_SUCCESS
+                     : fsd_client_read(from, offset, data, sizeof(data), &size);
+    if (status != FSD_SUCCESS || size == 0) {
+      return status;
+    }
+    for (size_t done = 0; done < size;) {
+      size_t actual = 0;
+      status = fsd_client_write(to, offset + done, data + done, size - done,
+                                &actual);
+      if (status != FSD_SUCCESS || actual == 0) {
+        return status != FSD_SUCCESS ? status : FSD_ERR_IO;
+      }
+      done += actual;
+    }
+    offset += size;
+  }
+}
+
+static void do_cp(const char* const* arguments, size_t count) {
+  char from_path[FSD_MAX_PATH_LEN];
+  char to_path[FSD_MAX_PATH_LEN];
+  uint32_t from;
+  uint32_t to;
+  struct fsd_attr attr;
+  struct fsd_attr other;
+  if (!get_paths(arguments, count, from_path, to_path) ||
+      !open(arguments[1], FSD_OPEN_READ, &from, &attr, NULL)) {
+    return;
+  }
+  const char* problem = NULL;
+  // Opening the destination empties it, which may not happen to the source.
+  if (attr.type == FSD_NODE_DIR) {
+    problem = "is a directory";
+  } else if (fsd_client_open(PROGRAM_SLOT_DIRECTORY, to_path, 0, &to, &other) ==
+             FSD_SUCCESS) {
+    fsd_client_close(to);
+    problem = other.inode == attr.inode ? "cannot be copied to itself" : NULL;
+  }
+  if (problem != NULL) {
+    complain(arguments[1], problem);
+    fsd_client_close(from);
+    return;
+  }
+  int status =
+      fsd_client_open(PROGRAM_SLOT_DIRECTORY, to_path,
+                      FSD_OPEN_WRITE | FSD_OPEN_CREATE | FSD_OPEN_TRUNCATE, &to,
+                      NULL);
+  bool interrupted = false;
+  if (status == FSD_SUCCESS) {
+    status = copy_data(from, to, &interrupted);
+    fsd_client_close(to);
+  }
+  if (status != FSD_SUCCESS) {
+    complain(arguments[2], describe(status));
+  } else if (interrupted) {
+    complain(arguments[2], "only a part was copied");
+  }
+  fsd_client_close(from);
+}
+
 static void do_help(const char* const* arguments, size_t count) {
   (void)arguments;
   (void)count;
   console_print(
       "ls [path...]    list directories\n"
       "cat path...     show files\n"
+      "cp from to      copy a file\n"
+      "mv from to      rename or move a file or directory\n"
+      "rm path...      delete files\n"
+      "mkdir path...   create directories\n"
+      "rmdir path...   delete empty directories\n"
       "cd [directory]  change the current directory\n"
       "pwd             show the current directory\n"
       "help            show this\n"
@@ -258,8 +454,9 @@ void commands_run(const char* const* arguments, size_t count) {
     const char* name;
     void (*run)(const char* const* arguments, size_t count);
   } commands[] = {
-      {"cat", do_cat}, {"cd", do_cd},   {"help", do_help},
-      {"ls", do_ls},   {"pwd", do_pwd},
+      {"cat", do_cat},     {"cd", do_cd}, {"cp", do_cp}, {"help", do_help},
+      {"ls", do_ls},       {"mkdir", do_mkdir}, {"mv", do_mv},
+      {"pwd", do_pwd},     {"rm", do_rm}, {"rmdir", do_rmdir},
   };
 
   for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {

@@ -142,6 +142,88 @@ static void test_time(void) {
 }
 
 // The disk is that of tests/shell/test_shell.py, and this runs in its root.
+// Needs a disk which can be written to.
+static void test_names(void) {
+  char text[10] = "";
+  CHECK(mkdir("made", 0777) == 0);
+  CHECK(mkdir("made", 0777) == -1 && errno == EEXIST);
+  CHECK(mkdir("/", 0777) == -1 && errno == EEXIST);
+  CHECK(mkdir("missing/x", 0777) == -1 && errno == ENOENT);
+  CHECK(chdir("made") == 0);
+  int file = open("a", O_RDWR | O_CREAT | O_EXCL, 0666);
+  CHECK(file >= 0 && write(file, "kept", 4) == 4);
+  // This may not empty the file before it fails.
+  CHECK(open("a", O_WRONLY | O_CREAT | O_EXCL | O_TRUNC, 0666) == -1 &&
+        errno == EEXIST);
+  struct stat info;
+  CHECK(stat("../made/a", &info) == 0 && info.st_size == 4 &&
+        S_ISREG(info.st_mode));
+  CHECK(rmdir("/made") == -1 && errno == ENOTEMPTY);
+  CHECK(rmdir("a") == -1 && errno == ENOTDIR);
+  CHECK(unlink("/made") == -1 && errno == EISDIR);
+  CHECK(unlink("b") == -1 && errno == ENOENT);
+  CHECK(rmdir("/") == -1 && errno == EBUSY);
+
+  // An open file can still be used after it was removed, and is a different one from
+  // the next with that name.
+  CHECK(unlink("a") == 0);
+  CHECK(open("a", O_RDONLY) == -1 && errno == ENOENT);
+  int other = open("a", O_RDWR | O_CREAT, 0666);
+  CHECK(other >= 0 && write(other, "other", 5) == 5);
+  CHECK(write(file, "!", 1) == 1);
+  CHECK(pread(file, text, sizeof(text), 0) == 5 &&
+        memcmp(text, "kept!", 5) == 0);
+  close(file);
+  CHECK(pread(other, text, sizeof(text), 0) == 5 &&
+        memcmp(text, "other", 5) == 0);
+  close(other);
+
+  // The usual way to replace a file, which others have open.
+  other = open("a", O_RDONLY);
+  file = open("a.new", O_WRONLY | O_CREAT | O_EXCL, 0666);
+  CHECK(write(file, "newer", 5) == 5 && fsync(file) == 0);
+  CHECK(rename("a.new", "a") == 0);
+  CHECK(pread(other, text, 5, 0) == 5 && memcmp(text, "other", 5) == 0);
+  close(other);
+  close(file);
+  CHECK(open("a.new", O_RDONLY) == -1 && errno == ENOENT);
+  other = open("a", O_RDONLY);
+  CHECK(pread(other, text, 5, 0) == 5 && memcmp(text, "newer", 5) == 0);
+  close(other);
+  CHECK(mkdir("b", 0777) == 0 && mkdir("c", 0777) == 0);
+  CHECK(rename("a", "b") == -1 && errno == EISDIR);
+  CHECK(rename("b", "a") == -1 && errno == ENOTDIR);
+  CHECK(rename("b", "b/x") == -1 && errno == EINVAL);
+  CHECK(rename("x", "y") == -1 && errno == ENOENT);
+  CHECK(rename("a", "b/a") == 0);
+  CHECK(rename("c", "b") == -1 && errno == ENOTEMPTY);
+  CHECK(rename("b", "c") == 0 && rename("c/a", "a") == 0 && rmdir("c") == 0);
+  CHECK(rename("/", "a") == -1 && errno == EBUSY);
+  sync();
+
+  // Remove everything while listing it.
+  for (int i = 0; i < 60; ++i) {
+    char name[80];
+    snprintf(name, sizeof(name), "%060d", i);
+    other = open(name, O_WRONLY | O_CREAT, 0666);
+    CHECK(other >= 0);
+    close(other);
+  }
+  DIR* directory = opendir(".");
+  CHECK(directory != NULL);
+  int count = 0;
+  for (struct dirent* entry; (entry = readdir(directory)) != NULL;) {
+    if (entry->d_name[0] != '.') {
+      CHECK(remove(entry->d_name) == 0);
+      ++count;
+    }
+  }
+  closedir(directory);
+  CHECK(count == 61);
+  CHECK(chdir("/") == 0 && remove("made") == 0);
+  CHECK(chdir("made") == -1 && errno == ENOENT);
+}
+
 static void test_files(void) {
   char text[64];
   char path[256];
@@ -256,6 +338,11 @@ int main(int argc, char** argv) {
     }
     printf("%s\n", total > (size_t)256 << 20 ? "hoarded" : "too little");
     getchar();
+    return 0;
+  }
+  if (strcmp(argv[1], "names") == 0) {
+    test_names();
+    printf("names work\n");
     return 0;
   }
   if (strcmp(argv[1], "abort") == 0) {

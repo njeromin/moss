@@ -52,7 +52,7 @@ static void use_disk(uint32_t disk) {
     return;
   }
   uint32_t channel;
-  int err = filesystem_start(disk, &ext2d, &channel);
+  int err = filesystem_start(disk, date, &ext2d, &channel);
   if (err != SYS_OK) {
     log_line("initd: cannot start ext2d (error -%u)", (unsigned)-err);
     return;

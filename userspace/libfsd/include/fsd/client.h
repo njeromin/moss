@@ -36,10 +36,18 @@ int fsd_client_create(uint32_t dir_channel, const char* name, uint32_t type,
                       uint32_t* out_channel, struct fsd_attr* out_attr);
 
 // Unlink/remove an entry from a directory channel.
-int fsd_client_unlink(uint32_t dir_channel, const char* name);
+int fsd_client_unlink(uint32_t dir_channel, const char* name, uint32_t type);
 
 // Truncate/resize a file channel.
 int fsd_client_truncate(uint32_t file_channel, uint64_t size);
+
+// Give a file or directory another path. Both are relative to the directory.
+int fsd_client_rename(uint32_t dir_channel, const char* path,
+                      const char* new_path);
+
+// Wait until all earlier changes of the filesystem are on the disk. Any of its channels
+// will do.
+int fsd_client_sync(uint32_t channel);
 
 // Close and release a client channel endpoint.
 void fsd_client_close(uint32_t channel);

@@ -267,7 +267,7 @@ int fsd_client_create(uint32_t dir_channel, const char* name, uint32_t type,
   return FSD_SUCCESS;
 }
 
-int fsd_client_unlink(uint32_t dir_channel, const char* name) {
+int fsd_client_unlink(uint32_t dir_channel, const char* name, uint32_t type) {
   if (dir_channel == 0 || name == NULL) {
     return FSD_ERR_INVALID_ARG;
   }
@@ -277,6 +277,7 @@ int fsd_client_unlink(uint32_t dir_channel, const char* name) {
 
   struct fsd_unlink_req req;
   memory_set(&req, 0, sizeof(req));
+  req.type = type;
   req.name_len = (uint32_t)strlcpy(req.name, name, sizeof(req.name));
 
   struct fsd_unlink_resp resp;
@@ -295,6 +296,30 @@ int fsd_client_truncate(uint32_t file_channel, uint64_t size) {
   struct fsd_truncate_resp resp;
   return fsd_client_transact(file_channel, FSD_OP_TRUNCATE, &req, sizeof(req),
                              NULL, 0, &resp, sizeof(resp), NULL);
+}
+
+int fsd_client_rename(uint32_t dir_channel, const char* path,
+                      const char* new_path) {
+  if (dir_channel == 0 || path == NULL || new_path == NULL) {
+    return FSD_ERR_INVALID_ARG;
+  }
+  struct fsd_rename_req req;
+  memory_set(&req, 0, sizeof(req));
+  if (strlcpy(req.path, path, sizeof(req.path)) >= sizeof(req.path) ||
+      strlcpy(req.new_path, new_path, sizeof(req.new_path)) >=
+          sizeof(req.new_path)) {
+    return FSD_ERR_NAME_TOO_LONG;
+  }
+  return fsd_client_transact(dir_channel, FSD_OP_RENAME, &req, sizeof(req),
+                             NULL, 0, NULL, 0, NULL);
+}
+
+int fsd_client_sync(uint32_t channel) {
+  if (channel == 0) {
+    return FSD_ERR_INVALID_ARG;
+  }
+  return fsd_client_transact(channel, FSD_OP_SYNC, NULL, 0, NULL, 0, NULL, 0,
+                             NULL);
 }
 
 void fsd_client_close(uint32_t channel) {

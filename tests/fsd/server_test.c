@@ -295,6 +295,45 @@ static int write(void* context, void* node, uint64_t offset, const void* data,
   return FSD_SUCCESS;
 }
 
+static size_t truncations;
+
+static int unlink_node(void* context, void* parent, const char* name,
+                       bool is_dir) {
+  (void)context;
+  assert(((struct node*)parent)->references > 0);
+  return strcmp(name, "dir") != 0 ? FSD_ERR_NOT_FOUND
+         : is_dir                 ? FSD_SUCCESS
+                                  : FSD_ERR_IS_DIR;
+}
+
+static char renamed[600];
+static int syncs;
+
+static int rename_node(void* context, void* parent, const char* name,
+                       void* new_parent, const char* new_name) {
+  (void)context;
+  assert(((struct node*)parent)->references > 0 &&
+         ((struct node*)new_parent)->references > 0);
+  snprintf(renamed, sizeof(renamed), "%d %s %d %s",
+           (int)((struct node*)parent - nodes), name,
+           (int)((struct node*)new_parent - nodes), new_name);
+  return FSD_SUCCESS;
+}
+
+static int sync_all(void* context) {
+  (void)context;
+  ++syncs;
+  return FSD_SUCCESS;
+}
+
+static int truncate_node(void* context, void* node, uint64_t size) {
+  (void)context;
+  (void)size;
+  assert(((struct node*)node)->references > 0 && !((struct node*)node)->is_dir);
+  ++truncations;
+  return FSD_SUCCESS;
+}
+
 static int getattr(void* context, void* node, struct fsd_attr* attr) {
   (void)context;
   assert(((struct node*)node)->references > 0);
@@ -325,7 +364,7 @@ static void release(void* context, void* node) {
 }
 
 static const struct fsd_ops writable = {lookup,  create, read, write,  getattr,
-                                        readdir, NULL,   NULL, retain, release};
+                                        readdir, unlink_node, rename_node, truncate_node, sync_all, retain, release};
 static const struct fsd_ops read_only = {.lookup = lookup,
                                          .read = read,
                                          .getattr = getattr,
@@ -419,7 +458,24 @@ static void test_operations(void) {
   assert(actual == FSD_MAX_PAYLOAD_LEN && memcmp(written, data, actual) == 0);
   assert(fsd_client_read(file, 0, back, sizeof(back), &actual) == FSD_SUCCESS);
   assert(actual == FSD_MAX_PAYLOAD_LEN && memcmp(back, data, actual) == 0);
-  assert(fsd_client_truncate(file, 0) == FSD_ERR_READ_ONLY);
+  assert(fsd_client_truncate(file, 0) == FSD_SUCCESS && truncations == 1);
+
+  // Only those who asked for it can change a file.
+  uint32_t reader;
+  assert(fsd_client_open(root, "file", FSD_OPEN_READ, &reader, NULL) ==
+         FSD_SUCCESS);
+  assert(fsd_client_write(reader, 0, data, 5, &actual) ==
+         FSD_ERR_ACCESS_DENIED);
+  assert(fsd_client_truncate(reader, 0) == FSD_ERR_ACCESS_DENIED);
+  fsd_client_close(reader);
+  run_server();
+  expect_open(root, "file", FSD_OPEN_TRUNCATE, FSD_ERR_INVALID_ARG, 0);
+  expect_open(root, "dir", FSD_OPEN_WRITE, FSD_ERR_IS_DIR, 0);
+  expect_open(root, "dir", FSD_OPEN_WRITE | FSD_OPEN_TRUNCATE, FSD_ERR_IS_DIR,
+              0);
+  assert(truncations == 1);
+  expect_open(root, "file", FSD_OPEN_WRITE | FSD_OPEN_TRUNCATE, FSD_SUCCESS, 4);
+  assert(truncations == 2);
   struct fsd_dirent entries[20];
   uint64_t cookie = 0;
   assert(fsd_client_readdir(file, &cookie, entries, 1, &actual) ==
@@ -439,25 +495,58 @@ static void test_operations(void) {
   uint32_t created;
   assert(fsd_client_create(root, "new", FSD_NODE_FILE, &created, NULL) ==
          FSD_SUCCESS);
+  assert(fsd_client_write(created, 0, data, 5, &actual) == FSD_SUCCESS);
   fsd_client_close(created);
   assert(fsd_client_create(root, "new", FSD_NODE_FILE, NULL, NULL) ==
          FSD_SUCCESS);
   static const char* const invalid[] = {"", ".", "..", "a/b"};
   for (size_t i = 0; i < 4; ++i) {
     assert(fsd_client_create(root, invalid[i], FSD_NODE_FILE, &created, NULL) ==
-           FSD_ERR_INVALID_ARG);
+               FSD_ERR_INVALID_ARG &&
+           fsd_client_unlink(root, invalid[i], FSD_NODE_DIR) ==
+               FSD_ERR_INVALID_ARG);
   }
+  assert(fsd_client_unlink(root, "dir", FSD_NODE_DIR) == FSD_SUCCESS);
+  assert(fsd_client_unlink(root, "dir", FSD_NODE_FILE) == FSD_ERR_IS_DIR);
+  assert(fsd_client_unlink(root, "x", FSD_NODE_FILE) == FSD_ERR_NOT_FOUND);
+  assert(fsd_client_unlink(file, "dir", FSD_NODE_DIR) == FSD_ERR_NOT_DIR);
+  assert(fsd_client_rename(root, "file", "/dir/dir2/new") == FSD_SUCCESS &&
+         strcmp(renamed, "0 file 2 new") == 0);
+  assert(fsd_client_rename(root, "dir/./dir2/file", "x/") == FSD_SUCCESS &&
+         strcmp(renamed, "2 file 0 x") == 0);
+  renamed[0] = '\0';
+  static const struct {
+    const char* path;
+    int status;
+  } wrong[] = {{"", FSD_ERR_INVALID_ARG},
+               {"/", FSD_ERR_INVALID_ARG},
+               {"dir/.", FSD_ERR_INVALID_ARG},
+               {"dir/..", FSD_ERR_INVALID_ARG},
+               {"../file", FSD_ERR_ACCESS_DENIED},
+               {"file/x", FSD_ERR_NOT_DIR},
+               {"missing/x", FSD_ERR_NOT_FOUND}};
+  int before = references();
+  for (size_t i = 0; i < sizeof(wrong) / sizeof(wrong[0]); ++i) {
+    assert(fsd_client_rename(root, wrong[i].path, "x") == wrong[i].status);
+    assert(fsd_client_rename(root, "file", wrong[i].path) == wrong[i].status);
+  }
+  assert(renamed[0] == '\0' && references() == before);
+  assert(fsd_client_rename(file, "a", "b") == FSD_ERR_NOT_DIR);
+  assert(fsd_client_sync(file) == FSD_SUCCESS &&
+         fsd_client_sync(root) == FSD_SUCCESS && syncs == 2);
   fsd_client_close(file);
   finish(root);
 
   root = start(&read_only);
+  assert(fsd_client_rename(root, "file", "x") == FSD_ERR_READ_ONLY);
+  assert(fsd_client_sync(root) == FSD_SUCCESS);
   assert(fsd_client_open(root, "file", FSD_OPEN_WRITE, &file, NULL) ==
          FSD_ERR_READ_ONLY);
   assert(fsd_client_open(root, "file", 0, &file, NULL) == FSD_SUCCESS);
   assert(fsd_client_write(file, 0, data, 5, &actual) == FSD_ERR_READ_ONLY);
   assert(fsd_client_create(root, "new", FSD_NODE_FILE, &created, NULL) ==
          FSD_ERR_READ_ONLY);
-  assert(fsd_client_unlink(root, "file") == FSD_ERR_READ_ONLY);
+  assert(fsd_client_unlink(root, "file", FSD_NODE_FILE) == FSD_ERR_READ_ONLY);
   fsd_client_close(file);
   finish(root);
 }

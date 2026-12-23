@@ -3,11 +3,13 @@
 import datetime
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 TIMEOUT = 45
 DATE = datetime.datetime(2031, 2, 3, 4, 5, 6, tzinfo=datetime.timezone.utc)
@@ -37,15 +39,17 @@ class Failure(Exception):
 
 
 class Machine:
-    def __init__(self, qemu, build_dir, cpu_count, disk):
+    def __init__(self, qemu, build_dir, cpu_count, disk, writable=False):
         args = [qemu, "-machine", "virt,iommu-sys=on",
                 "-cpu", "rv64,ssdbltrp=true,smdbltrp=true,zicfilp=true",
                 "-m", "1G", "-smp", str(cpu_count),
                 "-kernel", f"{build_dir}/kernel.elf",
                 "-initrd", f"{build_dir}/initramfs.cpio", "-nographic",
-                "-rtc", f"base={DATE:%Y-%m-%dT%H:%M:%S}"]
+                "-rtc", "base=utc" if writable else
+                f"base={DATE:%Y-%m-%dT%H:%M:%S}"]
         if disk is not None:
-            args += ["-drive", f"if=none,id=d,format=raw,readonly=on,file={disk}",
+            args += ["-drive", f"if=none,id=d,format=raw,file={disk},"
+                     f"readonly={'off' if writable else 'on'}",
                      "-device", "virtio-blk-pci,drive=d,iommu_platform=on,"
                      "disable-legacy=on"]
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE,
@@ -138,6 +142,11 @@ def test_files(m, text):
            b"docs/link: links and special files are not supported\n")
     expect(m.run(b"cat 'docs/with space/x'"), b"found\n")
     expect(m.run(b"cat 'docs"), b"missing closing quote\n")
+    # This disk is read-only.
+    expect(m.run(b"rm docs/note"), b"docs/note: the disk cannot be written to\n")
+    expect(m.run(b"mkdir new"), b"new: the disk cannot be written to\n")
+    expect(m.run(b"mv docs new"), b"new: the disk cannot be written to\n")
+    expect(m.run(b"cp docs/note new"), b"new: the disk cannot be written to\n")
     expect(m.run(b"cd docs", b"/docs"), b"")
     expect(m.run(b"pwd", b"/docs"), b"/docs\n")
     expect(m.run(b"cat note", b"/docs"), b"a note\n")
@@ -316,6 +325,118 @@ def test_with_disk(qemu, build_dir, cpu_count, disk, text):
         m.close()
 
 
+# e2fsck corrects these without losing anything.
+def check_disk(disk, clean):
+    """Without clean, the machine was stopped while it wrote to the disk."""
+    result = subprocess.run(["e2fsck", "-fn", disk], capture_output=True, text=True)
+    if clean and result.returncode != 0:
+        raise Failure(f"damaged disk: {result.stdout}")
+    # What is used but not marked so could be used twice. e2fsck can repair the rest by
+    # itself, which is done to a copy.
+    unmarked = re.search(r"bitmap differences: .*\+", result.stdout)
+    copy = disk + "-repaired"
+    shutil.copy(disk, copy)
+    repair = subprocess.run(["e2fsck", "-fp", copy], capture_output=True, text=True)
+    os.remove(copy)
+    if unmarked or repair.returncode > 1:
+        raise Failure(f"damaged disk: {result.stdout}{repair.stdout}")
+
+
+def read_file(disk, name):
+    return subprocess.run(["debugfs", "-R", f"cat {name}", disk], check=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+
+
+def test_writing(qemu, build_dir, original, text):
+    disk = original + "-writable"
+    shutil.copy(original, disk)
+    prompt = b"Type help for a list of commands.\r\n/ $ "
+    large = b"0123456789" * 40000
+    changed = bytearray(text)
+    changed[50000:50005] = b"HELLO"
+    m = Machine(qemu, build_dir, 2, disk, writable=True)
+    try:
+        if b", writable\r\n" not in m.until(prompt):
+            raise Failure("the disk is not writable")
+        start = int(time.time())
+        expect(m.run(b"lua -e 'f = io.open(\"docs/note\", \"a\") f:write(\"more\\n\")'"), b"")
+        expect(m.run(b"cat docs/note"), b"a note\nmore\n")
+        expect(m.run(b"lua -e 'f = io.open(\"docs/long\", \"r+\") f:seek(\"set\", 50000) "
+                     b"f:write(\"HELLO\")'"), b"")
+        expect(m.run(b"cat docs/long"), bytes(changed))
+        expect(m.run(b"lua -e 'f = io.open(\"docs/no-end\", \"w\") "
+                     b"f:write(string.rep(\"0123456789\", 40000))'"), b"")
+        # Opening it for writing removes what was there.
+        expect(m.run(b"lua -e 'io.open(\"docs/count.lua\", \"w\")'"), b"")
+        expect(m.run(b"cat docs/count.lua"), b"")
+        expect(m.run(b"mlibctest names"), b"names work\n")
+        expect(m.run(b"lua -e 'f = io.open(\"made\", \"w\") f:write(\"new\\n\")'"), b"")
+        expect(m.run(b"cat made"), b"new\n")
+        expect(m.run(b"lua -e 'print(os.remove(\"docs/count.lua\"), os.remove(\"bin\"))'"),
+               b"true\tnil\tbin: Directory not empty (ENOTEMPTY)\t39\n")
+        for line, output in (
+                (b"mkdir dir dir/sub made dir/x/y",
+                 b"made: already exists\ndir/x/y: no such file or directory\n"),
+                (b"cp docs/long dir", b""), (b"cp made dir/sub/copy", b""),
+                (b"cp made made", b"made: cannot be copied to itself\n"),
+                (b"cp dir other", b"dir: is a directory\n"),
+                (b"cp missing other", b"missing: no such file or directory\n"),
+                (b"cp docs/note made", b""), (b"cat made", b"a note\nmore\n"),
+                (b"mv dir/sub/copy made", b""), (b"cat made", b"new\n"),
+                (b"mv dir dir/sub", b"dir: cannot be moved there\n"),
+                (b"mv missing dir", b"missing: no such file or directory\n"),
+                (b"mv made missing/x", b"missing/x: no such file or directory\n"),
+                (b"mv made", b"mv: give what there is, and where it should go\n"),
+                (b"rmdir dir made",
+                 b"dir: directory is not empty\nmade: not a directory\n"),
+                (b"rm dir /", b"dir: is a directory\n/: cannot be used\n"),
+                (b"mv dir/sub .", b""), (b"mv dir moved", b""),
+                (b"rmdir sub", b""), (b"cp moved/long moved/short", b""),
+                (b"rm moved/long", b""), (b"ls moved", b"short\n")):
+            expect(m.run(line), output)
+        time.sleep(2.5)  # It is marked as clean once nothing has changed for a second.
+    finally:
+        m.close()
+    check_disk(disk, clean=True)
+    for name, content in (("docs/note", b"a note\nmore\n"), ("docs/long", bytes(changed)),
+                          ("docs/no-end", large), ("made", b"new\n"),
+                          ("moved/short", bytes(changed))):
+        expect(read_file(disk, name), content)
+    listed = subprocess.run(["debugfs", "-R", "ls -p docs", disk], check=True,
+                            capture_output=True, text=True).stdout
+    if "/count.lua/" in listed or "/note/" not in listed:
+        raise Failure(f"docs has {listed}")
+    shown = subprocess.run(["debugfs", "-R", "stat docs/note", disk], check=True,
+                           capture_output=True, text=True).stdout
+    modified = int(re.search(r"mtime: 0x([0-9a-f]+)", shown)[1], 16)
+    if not start - 2 <= modified <= time.time() + 2:
+        raise Failure(f"changed at {modified}, not {start}")
+
+    # Turn it off while it writes.
+    m = Machine(qemu, build_dir, 2, disk, writable=True)
+    try:
+        m.until(prompt)
+        expect(m.run(b"cat docs/note"), b"a note\nmore\n")
+        m.send(b"lua -e 'print(\"go\") while true do os.remove(\"temporary\") "
+               b"io.open(\"temporary.new\", \"w\"):write(\"x\") "
+               b"os.rename(\"temporary.new\", \"temporary\") for _, mode in ipairs{\"w\", \"r+\"} do "
+               b"f = io.open(\"docs/no-end\", mode) for i = 1, 200 do "
+               b"f:write(string.rep(\"x\", 5000)) end f:close() end end'\r")
+        m.until(b"\r\ngo\r\n")
+        time.sleep(1.5)
+    finally:
+        m.close()
+    check_disk(disk, clean=False)
+    expect(read_file(disk, "docs/long"), bytes(changed))
+    m = Machine(qemu, build_dir, 2, disk, writable=True)
+    try:
+        if b"read-only until it is checked" not in m.until(prompt):
+            raise Failure("the disk is used without checking it")
+        expect(m.run(b"cat docs/note"), b"a note\nmore\n")
+    finally:
+        m.close()
+
+
 def test_without_disk(qemu, build_dir):
     m = Machine(qemu, build_dir, 2, None)
     try:
@@ -343,8 +464,9 @@ def main():
             except (Failure, OSError) as error:
                 failures.append(f"{name}: {error}")
 
+        writing = [("writing", test_writing, disk, text)] if has_mlibc(build_dir) else []
         threads = [threading.Thread(target=check, args=args) for args in (
-            ("without a disk", test_without_disk),
+            ("without a disk", test_without_disk), *writing,
             *((f"{n} CPUs", test_with_disk, n, disk, text) for n in (1, 2, 4)))]
         for thread in threads:
             thread.start()

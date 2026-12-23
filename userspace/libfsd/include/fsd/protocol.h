@@ -22,6 +22,8 @@ enum fsd_opcode {
   FSD_OP_CREATE = 7,
   FSD_OP_UNLINK = 8,
   FSD_OP_TRUNCATE = 9,
+  FSD_OP_RENAME = 10,
+  FSD_OP_SYNC = 11,
 };
 
 // Node classifications
@@ -36,8 +38,10 @@ enum fsd_node_type {
 // Open and create flags
 enum fsd_open_flags {
   FSD_OPEN_READ = (1u << 0),
+  // Needed to write to a file or change its size. Not for directories.
   FSD_OPEN_WRITE = (1u << 1),
   FSD_OPEN_CREATE = (1u << 2),
+  // Remove what is in the file. Needs FSD_OPEN_WRITE.
   FSD_OPEN_TRUNCATE = (1u << 3),
   FSD_OPEN_DIRECTORY = (1u << 4),
   // For passing on to another program. Whatever it opens through the new connection
@@ -61,6 +65,8 @@ enum fsd_status {
   FSD_ERR_NO_CONNECTION = -11,
   FSD_ERR_READ_ONLY = -12,
   FSD_ERR_CORRUPT = -13,
+  FSD_ERR_TOO_LARGE = -14,
+  FSD_ERR_NOT_EMPTY = -15,
 };
 
 // Common message framing header
@@ -78,6 +84,7 @@ struct fsd_attr {
   uint64_t size;
   uint32_t type;  // enum fsd_node_type
   uint32_t permissions;
+  int64_t modified;  // In nanoseconds since 1970, or zero if not known.
 };
 
 // Directory entry format
@@ -162,6 +169,7 @@ struct fsd_create_resp {
 
 // FSD_OP_UNLINK
 struct fsd_unlink_req {
+  uint32_t type;  // FSD_NODE_DIR for an empty directory, or else anything other.
   uint32_t name_len;
   char name[FSD_MAX_NAME_LEN];
 };
@@ -178,3 +186,14 @@ struct fsd_truncate_req {
 struct fsd_truncate_resp {
   uint64_t new_size;
 };
+
+// FSD_OP_RENAME
+// Both paths are relative to the directory of the channel, as for FSD_OP_OPEN. What has
+// the new path is replaced, unless only one of them is a directory, or it is a directory
+// which is not empty.
+struct fsd_rename_req {
+  char path[FSD_MAX_PATH_LEN];
+  char new_path[FSD_MAX_PATH_LEN];
+};
+
+// FSD_OP_SYNC has no data. Once it succeeds, all earlier changes are on the disk.

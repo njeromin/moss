@@ -61,7 +61,7 @@ static void test_filesystem(uint32_t disk) {
     sys_cap_delete(disk);
     return;
   }
-  int err = filesystem_start(disk, &ext2d, &root);
+  int err = filesystem_start(disk, CAP_SLOT_NULL, &ext2d, &root);
   if (err != SYS_OK) {
     log_line("systemtest: cannot start ext2d (error -%u)", (unsigned)-err);
     return;

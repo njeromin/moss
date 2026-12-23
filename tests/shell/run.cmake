@@ -1,4 +1,4 @@
-# Boot with a disk and type at the shell. Needs mke2fs. Run after building with:
+# Boot with a disk and type at the shell. Needs mke2fs, debugfs and e2fsck. Run after building with:
 #   cmake -DBUILD_DIR=build/riscv64-debug -P tests/shell/run.cmake
 find_program(QEMU NAMES qemu-system-riscv64 REQUIRED)
 find_program(PYTHON NAMES python3 python REQUIRED)

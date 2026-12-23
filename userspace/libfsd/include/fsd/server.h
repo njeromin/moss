@@ -29,7 +29,7 @@ struct fsd_ops {
   int (*read)(void* fs_ctx, void* node, uint64_t offset, void* buf, size_t len,
               size_t* out_actual);
 
-  // Write data to a regular file node.
+  // Write data to a regular file node, which was opened for writing.
   int (*write)(void* fs_ctx, void* node, uint64_t offset, const void* buf,
                size_t len, size_t* out_actual);
 
@@ -42,11 +42,22 @@ struct fsd_ops {
                  struct fsd_dirent* out_entries, size_t max_entries,
                  size_t* out_count);
 
-  // Unlink/remove a child entry from a parent directory.
-  int (*unlink)(void* fs_ctx, void* parent_node, const char* name);
+  // Unlink/remove a child entry from a parent directory. It has to be an empty
+  // directory if is_dir is set, and may not be a directory otherwise. The server may
+  // still have references to it, which stay usable.
+  int (*unlink)(void* fs_ctx, void* parent_node, const char* name,
+                bool is_dir);
+
+  // Rename a child entry, possibly to another parent directory, replacing what has the
+  // new name. The server may have references to both, as for unlink.
+  int (*rename)(void* fs_ctx, void* parent_node, const char* name,
+                void* new_parent_node, const char* new_name);
 
   // Truncate/resize a file node.
   int (*truncate)(void* fs_ctx, void* node, uint64_t size);
+
+  // Make sure that all changes are on the disk. Not needed if there are none.
+  int (*sync)(void* fs_ctx);
 
   // Take another reference to a node.
   void (*retain_node)(void* fs_ctx, void* node);
@@ -72,6 +83,7 @@ struct fsd_connection {
   uint32_t channel_slot;
   void* node;
   bool is_dir;
+  bool writable;  // The file was opened for writing.
   bool failed;  // A reply could not be sent, so close it.
 };
 
