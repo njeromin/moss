@@ -1,8 +1,8 @@
 /* Host test of partd's reader for partition tables. Run from the repository root:
  cc -std=gnu11 -g -O1 -Wall -Wextra -Werror \
  -fsanitize=undefined -fsanitize-undefined-trap-on-error \
- -Iuserspace/services/partd -Iuserspace/libs/libblk/include \
- tests/partd/table_test.c userspace/services/partd/table.c \
+ -Iuserspace/services/partd -Iuserspace/libs/libblk/include -Icommon/include \
+ tests/partd/table_test.c userspace/services/partd/table.c common/endian.c \
  -o /tmp/table_test && /tmp/table_test
  */
 #undef NDEBUG

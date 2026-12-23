@@ -1,6 +1,7 @@
 add_library(libfsd STATIC
     src/server.c
     src/client.c
+    src/cache.c
 )
 
 target_include_directories(libfsd PUBLIC
@@ -8,6 +9,7 @@ target_include_directories(libfsd PUBLIC
 )
 
 target_link_libraries(libfsd PUBLIC
+    libblk
     libmoss
     userspace_options
     common

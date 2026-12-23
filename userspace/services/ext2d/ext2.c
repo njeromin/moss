@@ -1,7 +1,7 @@
 #include "ext2.h"
 
 #include <string.h>
-#include "cache.h"
+#include <fsd/cache.h>
 #include "layout.h"
 
 #define MAGIC 0xef53

@@ -8,7 +8,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include "cache.h"
+#include <fsd/cache.h>
 #include "date.h"
 #include "ext2.h"
 

@@ -1,6 +1,7 @@
 #include "table.h"
 
 #include <string.h>
+#include <common/endian.h>
 #include <blk/protocol.h>
 
 #define MBR_ENTRY_COUNT 4
@@ -81,11 +82,6 @@ static uint32_t checksum(const uint8_t* data, size_t size) {
     }
   }
   return ~crc;
-}
-
-static uint32_t read_u32(const uint8_t bytes[4]) {
-  return (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 |
-         (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24;
 }
 
 // Add a partition, given in blocks which are on the disk. Returns false if it overlaps
@@ -170,8 +166,8 @@ static enum table_result read_mbr(const struct mbr* mbr, uint64_t block_count,
   bool any = false;
   for (uint32_t i = 0; i < MBR_ENTRY_COUNT; ++i) {
     const struct mbr_entry* entry = &mbr->entries[i];
-    uint64_t first = read_u32(entry->first);
-    uint64_t count = read_u32(entry->count);
+    uint64_t first = read_le32(entry->first);
+    uint64_t count = read_le32(entry->count);
     if ((entry->status & 0x7f) != 0) {
       return TABLE_NONE;
     }

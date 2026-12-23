@@ -4,9 +4,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <syscall.h>
+#include <fsd/cache.h>
 #include <fsd/daemon.h>
 #include <fsd/server.h>
-#include "cache.h"
 #include "date.h"
 #include "ext2.h"
 

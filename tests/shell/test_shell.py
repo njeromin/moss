@@ -721,6 +721,64 @@ def test_partitions(qemu, build_dir, directory, original, text):
     expect(read_file(root, "docs/name"), b"home\n")
 
 
+def test_fat(qemu, build_dir, directory, original, text):
+    root = original + "-fat"
+    image = f"{directory}/fat.img"
+    tree = f"{directory}/fat"
+    shutil.copy(original, root)
+    config = f"{directory}/fat-namespace"
+    with open(config, "w", encoding="utf-8") as file:
+        file.write('/stick label:"MY STICK"\n')
+    for command in "mkdir etc", f"write {config} etc/namespace":
+        subprocess.run(["debugfs", "-w", "-R", command, root], check=True, capture_output=True)
+    os.makedirs(f"{tree}/many/deep")
+    files = {"long": text, "empty": b"", "empty too": b"", "many/deep/x": b"found\n"}
+    files |= {f"many/file number {i}.txt": b"%d\n" % i for i in range(100)}
+    for name, content in files.items():
+        with open(f"{tree}/{name}", "wb") as file:
+            file.write(content)
+    shutil.copy(f"{build_dir}/userspace/hello.elf", f"{tree}/hello")
+    with open(image, "wb") as file:
+        file.truncate(64 * 1024 * 1024)
+    subprocess.run(["mkfs.fat", "-F", "32", "-n", "MY STICK", image], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["mcopy", "-s", "-i", image]
+                   + [f"{tree}/{name}" for name in sorted(os.listdir(tree))] + ["::"], check=True)
+    # It says that it is FAT32, but has clusters of no size.
+    damaged = f"{directory}/fat-damaged.img"
+    shutil.copy(image, damaged)
+    with open(damaged, "r+b") as file:
+        file.seek(13)
+        file.write(b"\0")
+    with open(image, "rb") as file:
+        before = file.read()
+    m = Machine(qemu, build_dir, 2, root, writable=True, extra_disks=[image, damaged])
+    try:
+        log = m.until(b"Type help for a list of commands.\r\n/ $ ")
+        if b"fatd: disk has no FAT32 filesystem which can be used" not in log:
+            raise Failure(f"damage was not noticed in {log[-3000:]!r}")
+        if b'"MY STICK" is at /stick' not in log:
+            raise Failure(f"the label was not used in {log[-3000:]!r}")
+        expect(sorted(m.run(b"ls stick").split(b"\n")),
+               [b"", b"empty", b"empty too", b"hello", b"long", b"many/"])
+        expect(sorted(m.run(b"ls stick/many").split(b"\n")),
+               sorted([b"", b"deep/"] + [b"file number %d.txt" % i for i in range(100)]))
+        expect(m.run(b"cat stick/many/deep/x 'stick/many/FILE number 99.txt'"),
+               b"found\n99\n")
+        expect(m.run(b"cp stick/long docs/copy"), b"")
+        expect(m.run(b"cat docs/copy"), text)
+        expect(m.run(b"/stick/hello"), b"Hello!\n")
+        expect(m.run(b"cat stick/none"), b"stick/none: no such file or directory\n")
+        for command in (b"rm stick/long", b"cp docs/note stick/new",
+                        b"cp stick/empty 'stick/empty too'"):
+            if b"the disk cannot be written to" not in m.run(command):
+                raise Failure(f"{command!r} was not refused")
+    finally:
+        m.close()
+    with open(image, "rb") as file:
+        if file.read() != before:
+            raise Failure("the FAT disk was changed")
+
+
 def test_without_disk(qemu, build_dir):
     m = Machine(qemu, build_dir, 2, None, arguments=None)
     try:
@@ -753,7 +811,8 @@ def main():
             ("without a disk", test_without_disk), ("two disks", test_two_disks, disk),
             ("namespace file", test_namespace_file, directory), ("same labels", test_same_labels, directory),
             ("root argument", test_root_argument, directory),
-            ("partitions", test_partitions, directory, disk, text), *writing,
+            ("partitions", test_partitions, directory, disk, text),
+            ("fat", test_fat, directory, disk, text), *writing,
             *((f"{n} CPUs", test_with_disk, n, disk, text) for n in (1, 2, 4)))]
         for thread in threads:
             thread.start()

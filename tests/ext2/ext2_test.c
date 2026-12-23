@@ -15,7 +15,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
-#include "cache.h"
+#include <fsd/cache.h>
 #include "ext2.h"
 
 #define GUARD 0xa5

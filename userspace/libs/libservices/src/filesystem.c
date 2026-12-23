@@ -23,6 +23,7 @@ static const char* identify(const uint8_t* start) {
   } filesystems[] = {
       // Also ext3 and ext4, which ext2d can tell apart.
       {1024 + 56, "\x53\xef", 2, "ext2d"},
+      {82, "FAT32   ", 8, "fatd"},
   };
 
   for (size_t i = 0; i < sizeof(filesystems) / sizeof(filesystems[0]); ++i) {

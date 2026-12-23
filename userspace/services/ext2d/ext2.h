@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <fsd/protocol.h>
 
-// Access to an ext2 filesystem, using cache.h. Nothing on the disk is
+// Access to an ext2 filesystem, using fsd/cache.h. Nothing on the disk is
 // trusted. Functions return an fsd_status, which is FSD_ERR_CORRUPT if the
 // filesystem makes no sense.
 
