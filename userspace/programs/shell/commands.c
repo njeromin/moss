@@ -5,17 +5,15 @@
 #include <string.h>
 #include <syscall.h>
 #include <fsd/client.h>
+#include <namespace/files.h>
 #include <program/console.h>
 #include "console.h"
 #include "run.h"
 #include "text.h"
 
-static bool has_filesystem;
-// Channel to the root directory, if there is a filesystem.
-static uint32_t root = CAP_SLOT_NULL;
 static char directory[FSD_MAX_PATH_LEN] = "/";
-// What the shell was started with. Programs get the same namespace.
-static const struct program_startup* own;
+// The namespace of the shell, which programs get too. Empty without a filesystem.
+static struct namespace_table names;
 
 static const char* describe(int status) {
   switch (status) {
@@ -47,6 +45,8 @@ static const char* describe(int status) {
       return "is protected";
     case FSD_ERR_TOO_LARGE:
       return "file is too large";
+    case FSD_ERR_BUSY:
+      return "has to stay where it is";
     default:
       return "cannot be used";
   }
@@ -62,7 +62,7 @@ static void complain(const char* name, const char* problem) {
 
 // Get the full path for one given by the user, or explain why not.
 static bool resolve(const char* path, char full_path[FSD_MAX_PATH_LEN]) {
-  if (!has_filesystem) {
+  if (names.count == 0) {
     complain(path, "there is no filesystem");
     return false;
   }
@@ -85,7 +85,7 @@ static bool open(const char* path, uint32_t flags, uint32_t* channel,
     return false;
   }
   int status =
-      fsd_client_open(root, full_path, flags, channel, attr);
+      namespace_open(&names, full_path, flags, channel, attr);
   if (status != FSD_SUCCESS) {
     complain(path, describe(status));
   }
@@ -108,7 +108,8 @@ static const char* suffix(uint32_t type) {
 static void list(const char* path) {
   uint32_t channel;
   struct fsd_attr attr;
-  if (!open(path, 0, &channel, &attr, NULL)) {
+  char full_path[FSD_MAX_PATH_LEN];
+  if (!open(path, 0, &channel, &attr, full_path)) {
     return;
   }
   if (attr.type != FSD_NODE_DIR) {
@@ -121,8 +122,9 @@ static void list(const char* path) {
   while (!console_interrupted()) {
     static struct fsd_dirent entries[FSD_MAX_DIRENTS_PER_RESP];
     size_t count;
-    int status = fsd_client_readdir(channel, &cookie, entries,
-                                    FSD_MAX_DIRENTS_PER_RESP, &count);
+    int status =
+        namespace_readdir(&names, full_path, channel, &cookie,
+                          entries, FSD_MAX_DIRENTS_PER_RESP, &count);
     if (status != FSD_SUCCESS) {
       complain(path, describe(status));
       break;
@@ -223,21 +225,12 @@ static void change_each(const char* const* arguments, size_t count,
                         bool create, uint32_t type) {
   for (size_t i = 1; i < count; ++i) {
     char path[FSD_MAX_PATH_LEN];
-    uint32_t parent;
     if (!resolve(arguments[i], path)) {
       continue;
     }
-    const char* name = split(path);
-    int status = FSD_ERR_INVALID_ARG;
-    if (name != NULL) {
-      status = fsd_client_open(root, path, FSD_OPEN_DIRECTORY,
-                               &parent, NULL);
-      if (status == FSD_SUCCESS) {
-        status = create ? fsd_client_create(parent, name, type, NULL, NULL)
-                        : fsd_client_unlink(parent, name, type);
-        fsd_client_close(parent);
-      }
-    }
+    int status =
+        create ? namespace_create(&names, path, type, NULL, NULL)
+               : namespace_unlink(&names, path, type);
     if (status != FSD_SUCCESS) {
       complain(arguments[i], describe(status));
     }
@@ -268,8 +261,8 @@ static bool get_paths(const char* const* arguments, size_t count,
     return false;
   }
   uint32_t channel;
-  if (fsd_client_open(root, to, FSD_OPEN_DIRECTORY, &channel,
-                      NULL) != FSD_SUCCESS) {
+  if (namespace_open(&names, to, FSD_OPEN_DIRECTORY, &channel,
+                     NULL) != FSD_SUCCESS) {
     return true;
   }
   fsd_client_close(channel);
@@ -284,29 +277,6 @@ static bool get_paths(const char* const* arguments, size_t count,
     return false;
   }
   return true;
-}
-
-static void do_mv(const char* const* arguments, size_t count) {
-  char from[FSD_MAX_PATH_LEN];
-  char to[FSD_MAX_PATH_LEN];
-  if (!get_paths(arguments, count, from, to)) {
-    return;
-  }
-  int status = fsd_client_rename(root, from, to);
-  if (status == FSD_ERR_INVALID_ARG) {
-    complain(arguments[1], "cannot be moved there");
-  } else if (status != FSD_SUCCESS) {
-    // It may be about either of them.
-    uint32_t channel;
-    bool missing = status == FSD_ERR_NOT_FOUND &&
-                   fsd_client_open(root, from, 0, &channel,
-                                   NULL) == FSD_SUCCESS;
-    if (missing) {
-      fsd_client_close(channel);
-    }
-    complain(arguments[missing || status != FSD_ERR_NOT_FOUND ? 2 : 1],
-             describe(status));
-  }
 }
 
 static int copy_data(uint32_t from, uint32_t to, bool* interrupted) {
@@ -334,35 +304,44 @@ static int copy_data(uint32_t from, uint32_t to, bool* interrupted) {
   }
 }
 
-static void do_cp(const char* const* arguments, size_t count) {
-  char from_path[FSD_MAX_PATH_LEN];
-  char to_path[FSD_MAX_PATH_LEN];
+// Whether both paths lead to the same filesystem.
+static bool share_filesystem(const char* path, const char* other) {
+  const char* rest;
+  return namespace_find(&names, path, &rest) ==
+         namespace_find(&names, other, &rest);
+}
+
+// Copy a file for the command with these arguments, whose full paths are given.
+// Returns false if it was not copied completely, after saying why.
+static bool copy_file(const char* const* arguments, const char* from_path,
+                      const char* to_path) {
   uint32_t from;
   uint32_t to;
   struct fsd_attr attr;
   struct fsd_attr other;
-  if (!get_paths(arguments, count, from_path, to_path) ||
-      !open(arguments[1], FSD_OPEN_READ, &from, &attr, NULL)) {
-    return;
+  if (!open(arguments[1], FSD_OPEN_READ, &from, &attr, NULL)) {
+    return false;
   }
   const char* problem = NULL;
   // Opening the destination empties it, which may not happen to the source.
   if (attr.type == FSD_NODE_DIR) {
     problem = "is a directory";
-  } else if (fsd_client_open(root, to_path, 0, &to, &other) ==
+  } else if (namespace_open(&names, to_path, 0, &to, &other) ==
              FSD_SUCCESS) {
     fsd_client_close(to);
-    problem = other.inode == attr.inode ? "cannot be copied to itself" : NULL;
+    if (other.inode == attr.inode && share_filesystem(from_path, to_path)) {
+      problem = "cannot be copied to itself";
+    }
   }
   if (problem != NULL) {
     complain(arguments[1], problem);
     fsd_client_close(from);
-    return;
+    return false;
   }
   int status =
-      fsd_client_open(root, to_path,
-                      FSD_OPEN_WRITE | FSD_OPEN_CREATE | FSD_OPEN_TRUNCATE, &to,
-                      NULL);
+      namespace_open(&names, to_path,
+                     FSD_OPEN_WRITE | FSD_OPEN_CREATE | FSD_OPEN_TRUNCATE, &to,
+                     NULL);
   bool interrupted = false;
   if (status == FSD_SUCCESS) {
     status = copy_data(from, to, &interrupted);
@@ -374,6 +353,74 @@ static void do_cp(const char* const* arguments, size_t count) {
     complain(arguments[2], "only a part was copied");
   }
   fsd_client_close(from);
+  return status == FSD_SUCCESS && !interrupted;
+}
+
+static void do_cp(const char* const* arguments, size_t count) {
+  char from[FSD_MAX_PATH_LEN];
+  char to[FSD_MAX_PATH_LEN];
+  if (get_paths(arguments, count, from, to)) {
+    copy_file(arguments, from, to);
+  }
+}
+
+// Move a file to another filesystem, which takes a copy.
+static void move_file(const char* const* arguments, const char* from,
+                      const char* to) {
+  uint32_t channel;
+  struct fsd_attr attr;
+  if (!open(arguments[1], 0, &channel, &attr, NULL)) {
+    return;
+  }
+  fsd_client_close(channel);
+  if (attr.type == FSD_NODE_DIR) {
+    complain(arguments[1], "directories cannot be moved to another disk");
+    return;
+  }
+  if (!copy_file(arguments, from, to)) {
+    return;
+  }
+  // The copy has to be on its disk before the original goes.
+  int status = namespace_open(&names, to, 0, &channel, NULL);
+  if (status == FSD_SUCCESS) {
+    status = fsd_client_sync(channel);
+    fsd_client_close(channel);
+  }
+  if (status != FSD_SUCCESS) {
+    complain(arguments[2], describe(status));
+    return;
+  }
+  status = namespace_unlink(&names, from, FSD_NODE_FILE);
+  if (status != FSD_SUCCESS) {
+    complain(arguments[1], describe(status));
+  }
+}
+
+static void do_mv(const char* const* arguments, size_t count) {
+  char from[FSD_MAX_PATH_LEN];
+  char to[FSD_MAX_PATH_LEN];
+  if (!get_paths(arguments, count, from, to)) {
+    return;
+  }
+  int status = namespace_rename(&names, from, to);
+  if (status == FSD_ERR_OTHER_FILESYSTEM) {
+    move_file(arguments, from, to);
+  } else if (status == FSD_ERR_INVALID_ARG) {
+    complain(arguments[1], "cannot be moved there");
+  } else if (status != FSD_SUCCESS) {
+    // It may be about either of them.
+    bool first = status == FSD_ERR_BUSY &&
+                 namespace_is_fixed(&names, from);
+    if (status == FSD_ERR_NOT_FOUND) {
+      uint32_t channel;
+      first = namespace_open(&names, from, 0, &channel, NULL) !=
+              FSD_SUCCESS;
+      if (!first) {
+        fsd_client_close(channel);
+      }
+    }
+    complain(arguments[first ? 1 : 2], describe(status));
+  }
 }
 
 static void do_help(const char* const* arguments, size_t count) {
@@ -394,23 +441,23 @@ static void do_help(const char* const* arguments, size_t count) {
       "Ctrl-C stops a program or command. Ctrl-U clears the line.\n");
 }
 
-// Prepare the current directory and namespace of a program, or say why not.
-static const char* prepare(struct program_startup* startup) {
+// Prepare the current directory and namespace of a program.
+static void prepare(struct program_startup* startup) {
   startup->directory = directory;
   startup->entry_count = 0;
-  for (size_t i = 0; i < own->entry_count; ++i) {
-    struct namespace_entry* entry = &startup->entries[i];
-    entry->path = own->entries[i].path;
-    int status = fsd_client_open(own->entries[i].channel, "/",
+  for (size_t i = 0; i < names.count; ++i) {
+    struct namespace_entry* entry = &startup->entries[startup->entry_count];
+    entry->path = names.entries[i].path;
+    int status = fsd_client_open(names.entries[i].channel, "/",
                                  FSD_OPEN_DIRECTORY | FSD_OPEN_NEW_CLIENT,
                                  &entry->channel, NULL);
-    if (status != FSD_SUCCESS) {
-      program_close_entries(startup);
-      return describe(status);
+    if (status == FSD_SUCCESS) {
+      ++startup->entry_count;
+    } else {
+      // The program may not need this one.
+      complain(names.entries[i].path, describe(status));
     }
-    ++startup->entry_count;
   }
-  return NULL;
 }
 
 static void run_program(const char* const* arguments, size_t count) {
@@ -428,9 +475,9 @@ static void run_program(const char* const* arguments, size_t count) {
     }
   } else {
     int status = FSD_ERR_NOT_FOUND;
-    if (has_filesystem && *name != '\0' &&
+    if (names.count != 0 && *name != '\0' &&
         text_resolve("/bin", name, path, sizeof(path)) == 0) {
-      status = fsd_client_open(root, path, 0, &file, &attr);
+      status = namespace_open(&names, path, 0, &file, &attr);
     }
     if (status != FSD_SUCCESS) {
       complain(name, status == FSD_ERR_NOT_FOUND || status == FSD_ERR_NOT_DIR
@@ -447,12 +494,8 @@ static void run_program(const char* const* arguments, size_t count) {
   } else {
     struct program_startup startup = {.argument_count = count};
     memcpy(startup.arguments, arguments, count * sizeof(arguments[0]));
-    problem = prepare(&startup);
-    if (problem == NULL) {
-      problem = run(file, attr.size, &startup, &exit_status);
-    } else {
-      fsd_client_close(file);
-    }
+    prepare(&startup);
+    problem = run(file, attr.size, &startup, &exit_status);
   }
   if (problem != NULL) {
     complain(name, problem);
@@ -464,18 +507,11 @@ static void run_program(const char* const* arguments, size_t count) {
 }
 
 void commands_init(const struct program_startup* startup) {
-  own = startup;
-  const char* rest;
-  const struct namespace_entry* entry =
-      namespace_find(startup->entries, startup->entry_count, "/", &rest);
-  if (entry != NULL) {
-    root = entry->channel;
-  }
+  names = (struct namespace_table){.entries = startup->entries,
+                                   .count = startup->entry_count};
   if (startup->directory != NULL) {
     strlcpy(directory, startup->directory, sizeof(directory));
   }
-  struct fsd_attr attr;
-  has_filesystem = fsd_client_stat(root, &attr) == FSD_SUCCESS;
 }
 
 const char* commands_directory(void) {

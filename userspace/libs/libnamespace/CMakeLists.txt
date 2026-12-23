@@ -1,4 +1,5 @@
 add_library(libnamespace STATIC
+    src/files.c
     src/namespace.c
 )
 
@@ -7,6 +8,7 @@ target_include_directories(libnamespace PUBLIC
 )
 
 target_link_libraries(libnamespace PUBLIC
+    libfsd
     libmoss
     userspace_options
     common

@@ -3,13 +3,13 @@
 #include <string.h>
 
 const struct namespace_entry*
-namespace_find(const struct namespace_entry* entries, size_t count,
-               const char* path, const char** rest) {
+namespace_find(const struct namespace_table* table, const char* path,
+               const char** rest) {
   const struct namespace_entry* best_entry = NULL;
   size_t best_length = 0;
 
-  for (size_t i = 0; i < count; i++) {
-    const struct namespace_entry* entry = &entries[i];
+  for (size_t i = 0; i < table->count; i++) {
+    const struct namespace_entry* entry = &table->entries[i];
 
     // The root matches everything, as each path starts with its slash.
     size_t length = strcmp(entry->path, "/") == 0 ? 0 : strlen(entry->path);

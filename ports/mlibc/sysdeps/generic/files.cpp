@@ -12,11 +12,12 @@
 
 extern "C" {
 #include <fsd/client.h>
+#include <namespace/files.h>
 #include <program/console.h>
 }
 
-// Files belong to the program, as the kernel only knows channels. The root is the
-// directory which the program was given, since nothing above it can be reached.
+// Files belong to the program, as the kernel only knows channels. Its namespace says which
+// filesystem a path is on.
 
 namespace {
 
@@ -29,7 +30,7 @@ struct File {
 	bool is_console;
 	bool is_directory;
 	int flags;
-	uint32_t channel;
+	uint32_t channel; // CAP_SLOT_NULL for a directory which only the namespace has.
 	FutexLock lock; // Protects the offset.
 	uint64_t offset; // Or the cookie of the next entry, for a directory.
 	char path[FSD_MAX_PATH_LEN];
@@ -58,8 +59,8 @@ constinit FutexLock table_lock;
 constinit Descriptor table[max_files] = {{&console, false}, {&console, false}, {&console, false}};
 constinit char current_directory[FSD_MAX_PATH_LEN] = "/";
 
-// Channel to the root directory, or CAP_SLOT_NULL without a filesystem.
-constinit uint32_t root = CAP_SLOT_NULL;
+// Never changes once the program has started.
+constinit struct namespace_table names = {nullptr, 0};
 
 void release(File *file) {
 	if (__atomic_sub_fetch(&file->references, 1, __ATOMIC_ACQ_REL))
@@ -148,55 +149,20 @@ int resolve_at(int directory, const char *path, char *out) {
 }
 
 int open_path(const char *path, unsigned flags, uint32_t *channel, struct fsd_attr *attr) {
-	if (root == CAP_SLOT_NULL)
-		return ENOENT;
-	return os::from_fsd(fsd_client_open(root, path, flags, channel, attr));
+	return os::from_fsd(namespace_open(&names, path, flags, channel, attr));
 }
 
-// Split a full path, and open the directory which it is in.
-int open_parent(char *path, uint32_t *channel, const char **name) {
-	if (!path[1])
-		return EBUSY; // The root is not in any.
-	char *slash = strrchr(path, '/');
-	*slash = 0;
-	*name = slash + 1;
-	struct fsd_attr attr;
-	return open_path(path, FSD_OPEN_DIRECTORY, channel, &attr);
-}
-
-// This fails if there is anything with that name. Files are open for writing.
-int create(const char *path, uint32_t type, uint32_t *channel, struct fsd_attr *attr) {
-	char parent[FSD_MAX_PATH_LEN];
-	uint32_t directory;
-	const char *name;
-	strcpy(parent, path);
-	if (int e = open_parent(parent, &directory, &name); e)
-		return e == EBUSY ? EEXIST : e;
-	int e = os::from_fsd(fsd_client_create(directory, name, type, channel, attr));
-	fsd_client_close(directory);
-	return e;
-}
-
-int remove(int directory, const char *path, uint32_t type) {
-	char full[FSD_MAX_PATH_LEN];
-	uint32_t parent;
-	const char *name;
-	if (int e = resolve_at(directory, path, full); e)
-		return e;
-	if (int e = open_parent(full, &parent, &name); e)
-		return e;
-	int e = os::from_fsd(fsd_client_unlink(parent, name, type));
-	fsd_client_close(parent);
-	return e;
-}
-
-void fill_stat(const struct fsd_attr *attr, struct stat *out) {
+void fill_stat(const char *path, const struct fsd_attr *attr, struct stat *out) {
 	memset(out, 0, sizeof(*out));
 	mode_t type = S_IFREG;
 	if (attr->type == FSD_NODE_DIR)
 		type = S_IFDIR;
 	else if (attr->type == FSD_NODE_SYMLINK)
 		type = S_IFLNK;
+	// Tells files with the same inode on different filesystems apart.
+	const char *rest;
+	auto entry = namespace_find(&names, path, &rest);
+	out->st_dev = entry ? entry - names.entries + 1 : 0;
 	out->st_ino = attr->inode;
 	out->st_mode = type | (attr->permissions & 07777);
 	out->st_nlink = 1;
@@ -238,10 +204,7 @@ int write_all(File *file, uint64_t offset, const void *buffer, size_t size, size
 namespace os {
 
 void open_files(const struct program_startup &startup) {
-	const char *rest;
-	auto entry = namespace_find(startup.entries, startup.entry_count, "/", &rest);
-	if (entry)
-		root = entry->channel;
+	names = {startup.entries, startup.entry_count};
 	if (startup.directory && strlen(startup.directory) < sizeof(current_directory))
 		strcpy(current_directory, startup.directory);
 }
@@ -261,6 +224,8 @@ int from_fsd(int status) {
 		case FSD_ERR_READ_ONLY: return EROFS;
 		case FSD_ERR_TOO_LARGE: return EFBIG;
 		case FSD_ERR_NOT_EMPTY: return ENOTEMPTY;
+		case FSD_ERR_BUSY: return EBUSY;
+		case FSD_ERR_OTHER_FILESYSTEM: return EXDEV;
 		default: return EIO;
 	}
 }
@@ -300,7 +265,8 @@ int Sysdeps<Openat>::operator()(int directory, const char *path, int flags, mode
 		if (!e)
 			e = EEXIST;
 		else if (e == ENOENT)
-			e = create(file->path, FSD_NODE_FILE, &file->channel, &attr);
+			e = os::from_fsd(namespace_create(&names, file->path, FSD_NODE_FILE,
+					&file->channel, &attr));
 	} else if (!e && (flags & O_CREAT)) {
 		// Files which exist can be opened even if none can be created.
 		e = open_path(file->path, fsd_flags & ~FSD_OPEN_CREATE, &file->channel, &attr);
@@ -420,7 +386,7 @@ int Sysdeps<Mkdirat>::operator()(int directory, const char *path, mode_t) {
 	char full[FSD_MAX_PATH_LEN];
 	if (int e = resolve_at(directory, path, full); e)
 		return e;
-	return create(full, FSD_NODE_DIR, nullptr, nullptr);
+	return os::from_fsd(namespace_create(&names, full, FSD_NODE_DIR, nullptr, nullptr));
 }
 
 int Sysdeps<Mkdir>::operator()(const char *path, mode_t mode) {
@@ -430,7 +396,11 @@ int Sysdeps<Mkdir>::operator()(const char *path, mode_t mode) {
 int Sysdeps<Unlinkat>::operator()(int directory, const char *path, int flags) {
 	if (flags & ~AT_REMOVEDIR)
 		return EINVAL;
-	return remove(directory, path, (flags & AT_REMOVEDIR) ? FSD_NODE_DIR : FSD_NODE_FILE);
+	char full[FSD_MAX_PATH_LEN];
+	if (int e = resolve_at(directory, path, full); e)
+		return e;
+	return os::from_fsd(namespace_unlink(&names, full,
+			(flags & AT_REMOVEDIR) ? FSD_NODE_DIR : FSD_NODE_FILE));
 }
 
 int Sysdeps<Renameat>::operator()(int old_directory, const char *old_path, int new_directory, const char *new_path) {
@@ -440,11 +410,7 @@ int Sysdeps<Renameat>::operator()(int old_directory, const char *old_path, int n
 		return e;
 	if (int e = resolve_at(new_directory, new_path, to); e)
 		return e;
-	if (!from[1] || !to[1])
-		return EBUSY; // The root stays where it is.
-	if (root == CAP_SLOT_NULL)
-		return ENOENT;
-	return os::from_fsd(fsd_client_rename(root, from, to));
+	return os::from_fsd(namespace_rename(&names, from, to));
 }
 
 int Sysdeps<Rename>::operator()(const char *old_path, const char *new_path) {
@@ -455,7 +421,9 @@ int Sysdeps<Fsync>::operator()(int fd) {
 	FileReference file{fd};
 	if (!file)
 		return EBADF;
-	return file->is_console ? EINVAL : os::from_fsd(fsd_client_sync(file->channel));
+	if (file->is_console)
+		return EINVAL;
+	return file->channel == CAP_SLOT_NULL ? 0 : os::from_fsd(fsd_client_sync(file->channel));
 }
 
 int Sysdeps<Fdatasync>::operator()(int fd) {
@@ -463,8 +431,7 @@ int Sysdeps<Fdatasync>::operator()(int fd) {
 }
 
 void Sysdeps<Sync>::operator()() {
-	if (root != CAP_SLOT_NULL)
-		fsd_client_sync(root);
+	namespace_sync(&names);
 }
 
 int Sysdeps<Rmdir>::operator()(const char *path) {
@@ -519,8 +486,11 @@ int Sysdeps<Stat>::operator()(fsfd_target target, int fd, const char *path, int,
 			out->st_blksize = FRAME_SIZE;
 			return 0;
 		}
-		if (int e = os::from_fsd(fsd_client_stat(file->channel, &attr)); e)
+		if (file->channel == CAP_SLOT_NULL)
+			attr = {.inode = 0, .size = 0, .type = FSD_NODE_DIR, .permissions = 0555, .modified = 0};
+		else if (int e = os::from_fsd(fsd_client_stat(file->channel, &attr)); e)
 			return e;
+		fill_stat(file->path, &attr, out);
 	} else {
 		char full[FSD_MAX_PATH_LEN];
 		uint32_t channel;
@@ -529,8 +499,8 @@ int Sysdeps<Stat>::operator()(fsfd_target target, int fd, const char *path, int,
 		if (int e = open_path(full, 0, &channel, &attr); e)
 			return e;
 		fsd_client_close(channel);
+		fill_stat(full, &attr, out);
 	}
-	fill_stat(&attr, out);
 	return 0;
 }
 
@@ -633,7 +603,8 @@ int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t max_size, 
 	while (max_size - *bytes_read >= largest) {
 		struct fsd_dirent entry;
 		size_t count;
-		if (int e = os::from_fsd(fsd_client_readdir(file->channel, &file->offset, &entry, 1, &count)); e)
+		if (int e = os::from_fsd(namespace_readdir(&names, file->path, file->channel,
+				&file->offset, &entry, 1, &count)); e)
 			return *bytes_read ? 0 : e;
 		if (!count)
 			break;

@@ -40,12 +40,15 @@ if(KERNEL_SOURCES)
             set(run_disk "${DEFAULT_DISK}")
             list(APPEND run_dependencies disk)
         endif()
+        set(QEMU_EXTRA_DISK "" CACHE STRING
+            "Raw image of a second disk for the run and debug targets, or empty")
         foreach(mode IN ITEMS run debug)
             add_custom_target(${mode}
                 COMMAND "${CMAKE_COMMAND}"
                     "-DKERNEL_ELF=$<TARGET_FILE:kernel>"
                     ${run_extra_args}
                     "-DDISK=${run_disk}"
+                    "-DEXTRA_DISK=${QEMU_EXTRA_DISK}"
                     "-DMODE=${mode}"
                     -P "${PROJECT_SOURCE_DIR}/cmake/run-riscv64.cmake"
                 DEPENDS ${run_dependencies}

@@ -22,8 +22,15 @@
 static const void* initramfs;
 static size_t initramfs_size;
 
-// Root directory of the first filesystem, if there is one.
-static uint32_t root = CAP_SLOT_NULL;
+// Root directories of the filesystems, and where programs see them. The first one is the
+// root.
+static const char* const mount_paths[] = {
+    "/",          "/mnt/disk1", "/mnt/disk2", "/mnt/disk3",
+    "/mnt/disk4", "/mnt/disk5", "/mnt/disk6", "/mnt/disk7"};
+#define MAX_FILESYSTEMS (sizeof(mount_paths) / sizeof(mount_paths[0]))
+_Static_assert(MAX_FILESYSTEMS <= PROGRAM_MAX_ENTRIES, "programs get all");
+static uint32_t filesystems[MAX_FILESYSTEMS];
+static size_t filesystem_count;
 
 // Page which tells the date, if there is a clock.
 static uint32_t date = CAP_SLOT_NULL;
@@ -61,11 +68,12 @@ static void use_disk(uint32_t disk) {
   struct fsd_attr attr;
   if (fsd_client_stat(channel, &attr) != FSD_SUCCESS) {
     fsd_client_close(channel);  // ext2d has said why.
-  } else if (root != CAP_SLOT_NULL) {
-    log_line("initd: not using this filesystem, as there is one already");
+  } else if (filesystem_count == MAX_FILESYSTEMS) {
+    log_line("initd: not using this filesystem, as there are too many");
     fsd_client_close(channel);
   } else {
-    root = channel;
+    log_line("initd: this filesystem is %s", mount_paths[filesystem_count]);
+    filesystems[filesystem_count++] = channel;
   }
 }
 
@@ -135,13 +143,15 @@ static int start_shell(const struct cpio_file* shell, uint32_t control,
   clear_screen(serial);
   struct program_startup startup = {
       .argument_count = 1, .arguments = {"shell"}, .directory = "/"};
-  if (root != CAP_SLOT_NULL) {
-    if (fsd_client_open(root, "/", FSD_OPEN_DIRECTORY | FSD_OPEN_NEW_CLIENT,
-                        &startup.entries[0].channel, NULL) == FSD_SUCCESS) {
-      startup.entries[0].path = "/";
-      startup.entry_count = 1;
+  for (size_t i = 0; i < filesystem_count; ++i) {
+    struct namespace_entry* entry = &startup.entries[startup.entry_count];
+    if (fsd_client_open(filesystems[i], "/",
+                        FSD_OPEN_DIRECTORY | FSD_OPEN_NEW_CLIENT,
+                        &entry->channel, NULL) == FSD_SUCCESS) {
+      entry->path = mount_paths[i];
+      ++startup.entry_count;
     } else {
-      log_line("initd: cannot open the root directory");
+      log_line("initd: cannot open %s", mount_paths[i]);
     }
   }
   return program_start_console(&program, serial, date, &startup, ended);

@@ -31,6 +31,8 @@ To use another disk, set `QEMU_DISK` to a raw image, or to `none`. An empty valu
 cmake --preset riscv64-debug -DQEMU_DISK=/path/to/disk.img
 ```
 
+`QEMU_EXTRA_DISK` adds a second disk in the same way, which appears as `/mnt/disk1`.
+
 To make a disk from a directory:
 
 ```sh

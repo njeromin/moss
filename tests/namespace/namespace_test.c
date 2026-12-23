@@ -16,8 +16,8 @@ static void check(const struct namespace_entry* entries, size_t count,
                   const char* path, const struct namespace_entry* expected,
                   const char* expected_rest) {
   const char* rest = NULL;
-  const struct namespace_entry* entry =
-      namespace_find(entries, count, path, &rest);
+  const struct namespace_table table = {entries, count};
+  const struct namespace_entry* entry = namespace_find(&table, path, &rest);
   // Comparing addresses also shows that it is not a copy.
   if (entry != expected ||
       (entry != NULL && strcmp(rest, expected_rest) != 0)) {

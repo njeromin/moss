@@ -67,6 +67,9 @@ enum fsd_status {
   FSD_ERR_CORRUPT = -13,
   FSD_ERR_TOO_LARGE = -14,
   FSD_ERR_NOT_EMPTY = -15,
+  // These come from namespace/files.h, not from a server.
+  FSD_ERR_BUSY = -16,  // The namespace needs it where it is.
+  FSD_ERR_OTHER_FILESYSTEM = -17,
 };
 
 // Common message framing header

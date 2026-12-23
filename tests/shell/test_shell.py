@@ -39,7 +39,8 @@ class Failure(Exception):
 
 
 class Machine:
-    def __init__(self, qemu, build_dir, cpu_count, disk, writable=False):
+    def __init__(self, qemu, build_dir, cpu_count, disk, writable=False,
+                 extra_disks=()):
         args = [qemu, "-machine", "virt,iommu-sys=on",
                 "-cpu", "rv64,ssdbltrp=true,smdbltrp=true,zicfilp=true",
                 "-m", "1G", "-smp", str(cpu_count),
@@ -51,6 +52,10 @@ class Machine:
             args += ["-drive", f"if=none,id=d,format=raw,file={disk},"
                      f"readonly={'off' if writable else 'on'}",
                      "-device", "virtio-blk-pci,drive=d,iommu_platform=on,"
+                     "disable-legacy=on"]
+        for i, extra in enumerate(extra_disks):
+            args += ["-drive", f"if=none,id=e{i},format=raw,file={extra}",
+                     "-device", f"virtio-blk-pci,drive=e{i},iommu_platform=on,"
                      "disable-legacy=on"]
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE,
@@ -395,7 +400,7 @@ def test_writing(qemu, build_dir, original, text):
                 (b"mv made", b"mv: give what there is, and where it should go\n"),
                 (b"rmdir dir made",
                  b"dir: directory is not empty\nmade: not a directory\n"),
-                (b"rm dir /", b"dir: is a directory\n/: cannot be used\n"),
+                (b"rm dir /", b"dir: is a directory\n/: has to stay where it is\n"),
                 (b"mv dir/sub .", b""), (b"mv dir moved", b""),
                 (b"rmdir sub", b""), (b"cp moved/long moved/short", b""),
                 (b"rm moved/long", b""), (b"ls moved", b"short\n")):
@@ -443,6 +448,62 @@ def test_writing(qemu, build_dir, original, text):
         m.close()
 
 
+def test_two_disks(qemu, build_dir, original):
+    disk = original + "-first"
+    extra = original + "-second"
+    shutil.copy(original, disk)
+    with tempfile.TemporaryDirectory(dir=build_dir) as tree:
+        os.mkdir(os.path.join(tree, "photos"))
+        for name, content in (("photos/cat", "meow\n"), ("note", "other\n")):
+            with open(os.path.join(tree, name), "w", encoding="utf-8") as file:
+                file.write(content)
+        shutil.copy(f"{build_dir}/userspace/testconsole.elf", os.path.join(tree, "program"))
+        subprocess.run(["mke2fs", "-q", "-t", "ext2", "-d", tree, extra, "8M"], check=True)
+    m = Machine(qemu, build_dir, 2, disk, writable=True, extra_disks=[extra])
+    try:
+        m.until(b"Type help for a list of commands.\r\n/ $ ")
+        for line, output in (
+                (b"ls /mnt", b"disk1/\n"),
+                (b"cat mnt/disk1/note docs/note", b"other\na note\n"),
+                (b"cat /mnt/disk1/../../docs/note", b"a note\n"),
+                (b"cat /mnt/disk2/note", b"/mnt/disk2/note: no such file or directory\n"),
+                (b"mnt/disk1/program names", b"/[/][/mnt/disk1]\n"),
+                (b"cp docs/note mnt/disk1", b""), (b"cat mnt/disk1/note", b"a note\n"),
+                (b"cp docs/long mnt/disk1/photos", b""),
+                (b"mv mnt/disk1/photos/cat docs", b""), (b"cat docs/cat", b"meow\n"),
+                (b"ls mnt/disk1/photos", b"long\n"),
+                (b"mv docs mnt/disk1", b"docs: directories cannot be moved to another disk\n"),
+                (b"mv mnt/disk1/photos mnt/disk1/pictures", b""),
+                (b"mv missing mnt/disk1", b"missing: no such file or directory\n"),
+                (b"mv mnt/disk1 other", b"mnt/disk1: has to stay where it is\n"),
+                (b"rmdir mnt/disk1 mnt", b"mnt/disk1: has to stay where it is\n"
+                                         b"mnt: has to stay where it is\n"),
+                (b"mkdir mnt mnt/new", b"mnt: already exists\n"
+                                       b"mnt/new: is protected\n")):
+            expect(m.run(line), output)
+        if b"\nmnt/\n" not in b"\n" + m.run(b"ls"):
+            raise Failure("mnt is not listed")
+        m.run(b"cd mnt/disk1", b"/mnt/disk1")
+        expect(m.run(b"cat note ../../docs/cat", b"/mnt/disk1"), b"a note\nmeow\n")
+        if has_mlibc(build_dir):
+            expect(m.run(b"lua -e 'print(io.open(\"note\"):read()) "
+                         b"print(io.open(\"/docs/cat\"):read()) "
+                         b"io.open(\"made\", \"w\"):write(\"lua\") "
+                         b"print(os.rename(\"made\", \"/made\")) "
+                         b"print(os.rename(\"made\", \"/mnt/disk1/renamed\")) "
+                         b"print(os.remove(\"/mnt\"))'", b"/mnt/disk1"),
+                   b"a note\nmeow\nnil\tInvalid cross-device link (EXDEV)\t18\ntrue\n"
+                   b"nil\t/mnt: Device or resource busy (EBUSY)\t16\n")
+            expect(m.run(b"mlibctest mounts", b"/mnt/disk1"), b"mounts work\n")
+        time.sleep(2.5)
+    finally:
+        m.close()
+    check_disk(disk, clean=True)
+    check_disk(extra, clean=True)
+    expect(read_file(extra, "pictures/long"), read_file(original, "docs/long"))
+    expect(read_file(disk, "docs/cat"), b"meow\n")
+
+
 def test_without_disk(qemu, build_dir):
     m = Machine(qemu, build_dir, 2, None)
     try:
@@ -472,7 +533,7 @@ def main():
 
         writing = [("writing", test_writing, disk, text)] if has_mlibc(build_dir) else []
         threads = [threading.Thread(target=check, args=args) for args in (
-            ("without a disk", test_without_disk), *writing,
+            ("without a disk", test_without_disk), ("two disks", test_two_disks, disk), *writing,
             *((f"{n} CPUs", test_with_disk, n, disk, text) for n in (1, 2, 4)))]
         for thread in threads:
             thread.start()

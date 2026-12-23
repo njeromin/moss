@@ -33,9 +33,10 @@ static void echo(void) {
 }
 
 static void read_file(const struct program_startup* startup) {
+  const struct namespace_table names = {startup->entries,
+                                        startup->entry_count};
   const char* rest;
-  const struct namespace_entry* root =
-      namespace_find(startup->entries, startup->entry_count, "/", &rest);
+  const struct namespace_entry* root = namespace_find(&names, "/", &rest);
   uint32_t directory;
   uint32_t file;
   char data[64];

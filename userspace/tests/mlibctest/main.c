@@ -297,6 +297,29 @@ static void test_files(void) {
   CHECK(getcwd(path, sizeof(path)) != NULL && strcmp(path, "/") == 0);
 }
 
+// Needs a second disk, and that no disk has a directory called mnt.
+static void test_mounts(void) {
+  struct stat root, mnt, disk;
+  CHECK(stat("/", &root) == 0 && stat("/mnt", &mnt) == 0);
+  CHECK(stat("/mnt/disk1", &disk) == 0);
+  CHECK(S_ISDIR(mnt.st_mode) && root.st_dev != disk.st_dev);
+  int fd = open("/mnt", O_RDONLY | O_DIRECTORY);
+  CHECK(fd >= 0 && fstat(fd, &mnt) == 0 && S_ISDIR(mnt.st_mode));
+  CHECK(fsync(fd) == 0 && close(fd) == 0);
+  CHECK(open("/mnt", O_WRONLY) == -1 && errno == EISDIR);
+  DIR* directory = opendir("/mnt");
+  CHECK(directory != NULL);
+  int found = 0;
+  for (struct dirent* entry; (entry = readdir(directory)) != NULL;) {
+    found += strcmp(entry->d_name, "disk1") == 0 ? 1 : 100;
+  }
+  CHECK(found == 1 && closedir(directory) == 0);
+  char path[100];
+  CHECK(chdir("/mnt") == 0 && getcwd(path, sizeof(path)) != NULL);
+  CHECK(strcmp(path, "/mnt") == 0 && access("disk1", F_OK) == 0);
+  sync();
+}
+
 int main(int argc, char** argv) {
   if (argc == 1) {
     test_library();
@@ -343,6 +366,11 @@ int main(int argc, char** argv) {
   if (strcmp(argv[1], "names") == 0) {
     test_names();
     printf("names work\n");
+    return 0;
+  }
+  if (strcmp(argv[1], "mounts") == 0) {
+    test_mounts();
+    printf("mounts work\n");
     return 0;
   }
   if (strcmp(argv[1], "abort") == 0) {

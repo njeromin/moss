@@ -80,6 +80,7 @@ add_library(mlibc_system STATIC
     "${PROJECT_SOURCE_DIR}/common/memory.c"
     "${userspace}/libs/libmoss/src/vm.c"
     "${userspace}/libs/libfsd/src/client.c"
+    "${userspace}/libs/libnamespace/src/files.c"
     "${userspace}/libs/libnamespace/src/namespace.c"
     "${userspace}/libs/libprogram/src/console.c"
     "${userspace}/libs/libprogram/src/program.c"
