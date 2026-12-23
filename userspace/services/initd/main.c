@@ -9,6 +9,7 @@
 #include <fsd/client.h>
 #include <program/console.h>
 #include <program/program.h>
+#include <serial/client.h>
 #include <services/clock.h>
 #include <services/filesystem.h>
 #include <services/pci.h>
@@ -106,6 +107,17 @@ static void use_clock(const void* dtb) {
   }
 }
 
+// Hide the messages from starting the system. Those after a shell has stopped may say
+// why, so they stay.
+static void clear_screen(uint32_t serial) {
+  static const char clear[] = "\x1b[2J\x1b[H";
+  static bool cleared;
+  if (!cleared) {
+    cleared = true;
+    serial_write(serial, clear, sizeof(clear) - 1);
+  }
+}
+
 static int start_shell(const struct cpio_file* shell, uint32_t control,
                        uint32_t* ended) {
   static const char* const arguments[] = {"shell"};
@@ -121,6 +133,7 @@ static int start_shell(const struct cpio_file* shell, uint32_t control,
     program_destroy(&program);
     return err;
   }
+  clear_screen(serial);
   uint32_t directory = CAP_SLOT_NULL;
   if (root != CAP_SLOT_NULL &&
       fsd_client_open(root, "/", FSD_OPEN_DIRECTORY | FSD_OPEN_NEW_CLIENT,

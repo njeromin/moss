@@ -319,6 +319,7 @@ def test_with_disk(qemu, build_dir, cpu_count, disk, text):
 def test_without_disk(qemu, build_dir):
     m = Machine(qemu, build_dir, 2, None)
     try:
+        m.until(b"\x1b[2J\x1b[H")  # Hides the messages before it.
         m.until(b"/ $ ")
         expect(m.run(b"ls"), b".: there is no filesystem\n")
         expect(m.run(b"hello"), b"hello: unknown command, try help\n")
