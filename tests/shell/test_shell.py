@@ -40,7 +40,7 @@ class Failure(Exception):
 
 class Machine:
     def __init__(self, qemu, build_dir, cpu_count, disk, writable=False,
-                 extra_disks=(), arguments=None):
+                 extra_disks=(), arguments="root=label:moss_root"):
         args = [qemu, "-machine", "virt,iommu-sys=on",
                 "-cpu", "rv64,ssdbltrp=true,smdbltrp=true,zicfilp=true",
                 "-m", "1G", "-smp", str(cpu_count),
@@ -128,7 +128,7 @@ def make_disk(directory, build_dir):
     with open(os.path.join(tree, "huge"), "wb") as file:
         file.truncate(200 * 1024 * 1024)
     image = os.path.join(directory, "disk.img")
-    subprocess.run(["mke2fs", "-q", "-t", "ext2", "-d", tree, image, "32M"],
+    subprocess.run(["mke2fs", "-q", "-t", "ext2", "-L", "moss_root", "-d", tree, image, "32M"],
                    check=True)
     return image, text.encode()
 
@@ -617,6 +617,8 @@ def test_root_argument(qemu, build_dir, directory):
     cases = (
         (f"quiet root=uuid:{uuid}", None, b"cat name first/name", b"wanted\nmoss\n"),
         ('root=label:gone root=label:"my disk"', None, b"cat name first/name", b"wanted\nmoss\n"),
+        (None, b"root= in the boot arguments: it is missing", names, missing),
+        ("quiet", b"root= in the boot arguments: it is missing", names, missing),
         ("root=label:gone", b"root= in the boot arguments: there is no such disk", names, missing),
         ("root=disk1", b"has to be followed by label: or uuid:", b"ls", b"mnt/\n"))
     for i in range(0, len(cases), 2):
@@ -630,7 +632,7 @@ def test_root_argument(qemu, build_dir, directory):
 
 
 def test_without_disk(qemu, build_dir):
-    m = Machine(qemu, build_dir, 2, None)
+    m = Machine(qemu, build_dir, 2, None, arguments=None)
     try:
         m.until(b"\x1b[2J\x1b[H")  # Hides the messages before it.
         m.until(b"/ $ ")

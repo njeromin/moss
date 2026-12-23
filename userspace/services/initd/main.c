@@ -27,7 +27,7 @@ static size_t initramfs_size;
 // Page which tells the date, if there is a clock.
 static uint32_t date = CAP_SLOT_NULL;
 
-static bool find_file(const char* name, struct cpio_file* file) {
+static bool find_program(const char* name, struct cpio_file* file) {
   if (cpio_find(initramfs, initramfs_size, name, file) != 0) {
     log_line("initd: cannot find %s", name);
     return false;
@@ -46,7 +46,7 @@ static void use_disk(uint32_t disk) {
   }
   log_line("initd: disk has %u sectors", (unsigned)info.sectors);
   struct cpio_file ext2d;
-  if (!find_file("ext2d", &ext2d)) {
+  if (!find_program("ext2d", &ext2d)) {
     sys_cap_delete(disk);
     return;
   }
@@ -67,7 +67,7 @@ static void use_disk(uint32_t disk) {
 
 static void use_pci(const void* dtb) {
   struct cpio_file pcid;
-  if (!find_file("pcid", &pcid)) {
+  if (!find_program("pcid", &pcid)) {
     return;
   }
   uint32_t devices;
@@ -93,7 +93,7 @@ static void use_clock(const void* dtb) {
   struct fdt_device device;
   struct cpio_file driver;
   const char* name = clock_find(dtb, &device);
-  if (name == NULL || !find_file(name, &driver)) {
+  if (name == NULL || !find_program(name, &driver)) {
     return;
   }
   int err = clock_start(&device, &driver, &date);
@@ -138,7 +138,7 @@ static int start_shell(const struct cpio_file* shell, uint32_t control,
 // Keep a shell running for as long as there is a serial port.
 static void use_shell(uint32_t control) {
   struct cpio_file shell;
-  if (!find_file("shell", &shell)) {
+  if (!find_program("shell", &shell)) {
     return;
   }
   do {
@@ -158,7 +158,7 @@ static void use_shell(uint32_t control) {
 
 static void use_serial(const void* dtb) {
   struct cpio_file driver;
-  if (!find_file("ns16550d", &driver)) {
+  if (!find_program("ns16550d", &driver)) {
     return;
   }
   uint32_t control;
@@ -204,9 +204,7 @@ int main(void) {
   }
   use_clock(dtb);
   use_pci(dtb);
-  struct cpio_file config;
-  bool has_config = find_file("namespace", &config);
-  mounts_arrange(boot_arguments(dtb), has_config ? &config : NULL);
+  mounts_arrange(boot_arguments(dtb));
   use_serial(dtb);
   return 0;
 }

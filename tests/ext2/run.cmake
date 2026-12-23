@@ -65,7 +65,7 @@ expect("${log}" "ext2d: filesystem uses unsupported features" 1)
 expect("${log}" "ext2d: disk has no ext2 filesystem" 1)
 expect("${log}" "systemtest: filesystem test passed" 1)
 
-# The real initd gives the first filesystem to the shell.
+# The real initd starts a shell even if a disk cannot be used.
 set(log "${images}/boot-initd.log")
 boot(initramfs 2 "${log}" 1k blank)
 expect("${log}" "ext2d: disk has no ext2 filesystem" 1)

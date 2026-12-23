@@ -77,7 +77,7 @@ set(INITRAMFS_ARCHIVE "${PROJECT_BINARY_DIR}/initramfs.cpio" CACHE FILEPATH
     "Path to generated initramfs CPIO archive")
 
 # Package programs into a CPIO newc archive. Each is a target, or name=target to
-# give it another name in the archive. That can also be the path of a file.
+# give it another name in the archive.
 function(add_initramfs output)
     set(entries)
     set(targets)
@@ -90,11 +90,7 @@ function(add_initramfs output)
             set(name "${program}")
             set(target "${program}")
         endif()
-        if(TARGET "${target}")
-            list(APPEND entries "--entry" "$<TARGET_FILE:${target}>:${name}")
-        else()
-            list(APPEND entries "--entry" "${target}:${name}")
-        endif()
+        list(APPEND entries "--entry" "$<TARGET_FILE:${target}>:${name}")
         list(APPEND targets "${target}")
     endforeach()
     add_custom_command(
@@ -109,8 +105,7 @@ function(add_initramfs output)
 endfunction()
 
 set(SERVICES ext2d goldfishrtcd ns16550d pcid virtioblkd)
-add_initramfs("${INITRAMFS_ARCHIVE}" initd shell ${SERVICES}
-    "namespace=${CMAKE_CURRENT_SOURCE_DIR}/services/initd/namespace")
+add_initramfs("${INITRAMFS_ARCHIVE}" initd shell ${SERVICES})
 # The kernel starts whatever is called initd.
 set(TEST_INITRAMFS_ARCHIVE "${PROJECT_BINARY_DIR}/initramfs-test.cpio")
 add_initramfs("${TEST_INITRAMFS_ARCHIVE}" initd=systemtest testchild ${SERVICES})

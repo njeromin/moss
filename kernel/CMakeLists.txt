@@ -43,7 +43,14 @@ if(KERNEL_SOURCES)
         set(QEMU_EXTRA_DISK "" CACHE STRING
             "Raw image of a second disk for the run and debug targets, or empty")
         set(QEMU_BOOT_ARGS "" CACHE STRING
-            "Boot arguments for the run and debug targets, such as root=label:home")
+            "Boot arguments for the run and debug targets, none, or empty for the default")
+        set(run_boot_args "${QEMU_BOOT_ARGS}")
+        if(run_boot_args STREQUAL "none")
+            set(run_boot_args "")
+        elseif(run_boot_args STREQUAL "")
+            # The label of the default disk.
+            set(run_boot_args "root=label:moss_root")
+        endif()
         foreach(mode IN ITEMS run debug)
             add_custom_target(${mode}
                 COMMAND "${CMAKE_COMMAND}"
@@ -51,7 +58,7 @@ if(KERNEL_SOURCES)
                     ${run_extra_args}
                     "-DDISK=${run_disk}"
                     "-DEXTRA_DISK=${QEMU_EXTRA_DISK}"
-                    "-DBOOT_ARGS=${QEMU_BOOT_ARGS}"
+                    "-DBOOT_ARGS=${run_boot_args}"
                     "-DMODE=${mode}"
                     -P "${PROJECT_SOURCE_DIR}/cmake/run-riscv64.cmake"
                 DEPENDS ${run_dependencies}

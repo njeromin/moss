@@ -82,62 +82,41 @@ static const char* apply_rule(const struct namespace_rule* rule) {
   return several ? "several disks are like this, using the first" : NULL;
 }
 
-// The text has to stay, as the paths are in it.
-static void apply(char* text, const char* name, bool ignore_root) {
+// Use a disk as the root, given like in a file. Returns NULL, or what is wrong.
+static const char* apply_root(const char* source, size_t length) {
+  static const char path[] = "/ ";
+  char* text = malloc(sizeof(path) + length);
+  if (text == NULL) {
+    return "there is not enough memory";
+  }
+  memcpy(text, path, sizeof(path) - 1);
+  memcpy(text + sizeof(path) - 1, source, length);
+  text[sizeof(path) - 1 + length] = '\0';
+  // The text has to stay, as the path is in it.
   struct namespace_config config = {.text = text};
   struct namespace_rule rule;
   const char* problem;
-  while (namespace_config_next(&config, &rule, &problem)) {
-    if (problem == NULL && ignore_root && strcmp(rule.path, "/") == 0) {
-      continue;
-    }
-    if (problem == NULL) {
-      problem = apply_rule(&rule);
-    }
-    if (problem != NULL) {
-      log_line("initd: %s line %u: %s", name, config.line, problem);
-    }
-  }
+  namespace_config_next(&config, &rule, &problem);
+  return problem != NULL ? problem : apply_rule(&rule);
 }
 
-// Use the root from the arguments. Returns false if they do not have any.
-static bool request_root(const char* arguments) {
-  static const char path[] = "/ ";
+// Find the root directory. Returns NULL if there is none. There is no default, as programs
+// could change the wrong disk.
+static struct filesystem* choose_root(const char* arguments) {
   size_t length;
-  const char* source = namespace_root_argument(arguments, &length);
-  if (source == NULL) {
-    return false;
-  }
-  const char* problem = "there is not enough memory";
-  char* text = malloc(sizeof(path) + length);
-  if (text != NULL) {
-    // The same as a line in a file.
-    memcpy(text, path, sizeof(path) - 1);
-    memcpy(text + sizeof(path) - 1, source, length);
-    text[sizeof(path) - 1 + length] = '\0';
-    struct namespace_config config = {.text = text};
-    struct namespace_rule rule;
-    namespace_config_next(&config, &rule, &problem);
-    if (problem == NULL) {
-      problem = apply_rule(&rule);
-    }
+  const char* source =
+      arguments != NULL ? namespace_root_argument(arguments, &length) : NULL;
+  const char* problem = NULL;
+  if (source != NULL) {
+    problem = apply_root(source, length);
+  } else if (filesystem_count != 0) {
+    problem = "it is missing";
   }
   if (problem != NULL) {
     log_line("initd: root= in the boot arguments: %s", problem);
     doubtful = true;
   }
-  return true;
-}
-
-static void apply_file(const struct cpio_file* file, bool ignore_root) {
-  char* text = malloc(file->size + 1);
-  if (text == NULL) {
-    log_line("initd: not enough memory to read %s", file->name);
-    return;
-  }
-  memcpy(text, file->data, file->size);
-  text[file->size] = '\0';
-  apply(text, file->name, ignore_root);
+  return find_path("/");
 }
 
 static int read_all(uint32_t channel, char* text, size_t size) {
@@ -154,7 +133,7 @@ static int read_all(uint32_t channel, char* text, size_t size) {
 }
 
 // Use the file on the root filesystem, if there is one.
-static void apply_root(uint32_t root) {
+static void apply_file(uint32_t root) {
   uint32_t channel;
   struct fsd_attr attr;
   int status =
@@ -182,27 +161,24 @@ static void apply_root(uint32_t root) {
     return;
   }
   text[attr.size] = '\0';
-  apply(text, CONFIG_PATH, false);
-}
-
-void mounts_arrange(const char* arguments, const struct cpio_file* config) {
-  bool requested = arguments != NULL && request_root(arguments);
-  if (filesystem_count == 0) {
-    return;
-  }
-  if (config != NULL) {
-    apply_file(config, requested);
-  }
-  struct filesystem* root = find_path("/");
-  // Programs could change the wrong disk if this was not the requested one.
-  for (size_t i = 0; !requested && root == NULL && i < filesystem_count; ++i) {
-    if (filesystems[i].path == NULL) {
-      root = &filesystems[i];
-      root->path = "/";
+  // The text has to stay, as the paths are in it.
+  struct namespace_config config = {.text = text};
+  struct namespace_rule rule;
+  const char* problem;
+  while (namespace_config_next(&config, &rule, &problem)) {
+    if (problem == NULL) {
+      problem = apply_rule(&rule);
+    }
+    if (problem != NULL) {
+      log_line("initd: " CONFIG_PATH " line %u: %s", config.line, problem);
     }
   }
+}
+
+void mounts_arrange(const char* arguments) {
+  struct filesystem* root = choose_root(arguments);
   if (root != NULL) {
-    apply_root(root->channel);
+    apply_file(root->channel);
   } else {
     log_line("initd: there is no root directory");
   }

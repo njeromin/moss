@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 SIZE = "64M"
-# As in userspace/services/initd/namespace, so this is the root whatever else there is.
+# The default for QEMU_BOOT_ARGS in kernel/CMakeLists.txt makes this the root.
 LABEL = "moss_root"
 LABEL_OFFSET = 1024 + 120
 

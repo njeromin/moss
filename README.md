@@ -33,7 +33,7 @@ cmake --preset riscv64-debug -DQEMU_DISK=/path/to/disk.img
 
 `QEMU_EXTRA_DISK` adds a second disk in the same way.
 
-The first disk with the label `moss_root` is the root, or the first of all if there is none. `/etc/namespace` on it says where programs see the others:
+The boot arguments say which disk is the root, with its label or UUID. The `run` and `debug` targets use `root=label:moss_root`, which is the default disk, unless `QEMU_BOOT_ARGS` is set. `/etc/namespace` on the root says where programs see the others:
 
 ```
 # Path         What is there
@@ -41,13 +41,13 @@ The first disk with the label `moss_root` is the root, or the first of all if th
 "/mnt/my usb"  uuid:01234567-89ab-cdef-0123-456789abcdef
 ```
 
-To use another root, pass `root=` with a label or UUID in the boot arguments. `QEMU_BOOT_ARGS` sets those for the `run` and `debug` targets. If there is no such disk, the system starts without a root directory.
+To use another root:
 
 ```sh
 cmake --preset riscv64-debug -DQEMU_BOOT_ARGS=root=label:home
 ```
 
-Disks which are not in `/etc/namespace` appear as `/mnt/disk1` and so on. `mke2fs -L` or `e2label` give a disk a label.
+If `root=` is missing or there is no such disk, the system starts without a root directory. Disks which are not in `/etc/namespace` appear as `/mnt/disk1` and so on. `mke2fs -L` or `e2label` give a disk a label.
 
 To make a disk from a directory:
 
