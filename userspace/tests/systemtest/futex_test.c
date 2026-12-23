@@ -192,6 +192,11 @@ static int test_waking(void) {
       count != 0) {
     return 8;
   }
+  // They all run, which can take a while if the host is busy.
+  uint64_t deadline = now() + 2 * SECOND;
+  while (load(&woken) < WORKERS - 1 && now() < deadline) {
+    sys_yield();
+  }
   // The other one, which shares their queue, is still asleep.
   sys_futex_wait(&words[1], 0, 2 * MILLISECOND);
   if (load(&woken) != WORKERS - 1 || !wake(SAME_QUEUE, 1, 1)) {
