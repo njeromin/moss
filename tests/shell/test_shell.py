@@ -1,6 +1,7 @@
 """Boot with an ext2 disk, type at the shell, and check what it shows."""
 
 import datetime
+import json
 import os
 import random
 import re
@@ -631,6 +632,95 @@ def test_root_argument(qemu, build_dir, directory):
         raise Failure("; ".join(results))
 
 
+def make_partitioned_disk(path, table, partitions):
+    """Put images at the offsets which sfdisk picks for a table with their sizes."""
+    script = f"label: {table}\n" + "".join(
+        f"size={os.path.getsize(image) // 512}, type=L\n" for image in partitions)
+    size = 4 * 1024 * 1024 + sum(os.path.getsize(image) + 1024 * 1024 for image in partitions)
+    with open(path, "wb") as file:
+        # Not zero, so that changes outside the partitions show.
+        file.write(b"\xa5" * size)
+        file.seek(0)
+        file.write(bytes(1024 * 1024))
+        file.seek(-1024 * 1024, os.SEEK_END)
+        file.write(bytes(1024 * 1024))
+    subprocess.run(["sfdisk", "-q", path], input=script.encode(), check=True)
+    shown = subprocess.run(["sfdisk", "--json", path], check=True, capture_output=True).stdout
+    entries = json.loads(shown)["partitiontable"]["partitions"]
+    offsets = [entry["start"] * 512 for entry in entries]
+    with open(path, "r+b") as file:
+        for image, offset in zip(partitions, offsets, strict=True):
+            with open(image, "rb") as source:
+                file.seek(offset)
+                file.write(source.read())
+    return offsets
+
+
+def test_partitions(qemu, build_dir, directory, original, text):
+    root = original + "-partition"
+    home = make_small_disk(f"{directory}/p-home.img", {"name": b"home\n"}, "-L", "home")
+    old = make_small_disk(f"{directory}/p-old.img", {"name": b"old\n"}, "-L", "old")
+    shutil.copy(original, root)
+    # The root is not the first partition, so neither position nor size match the disk.
+    # Neither has a filesystem, and the second one is too small for any.
+    empty = f"{directory}/p-empty.img"
+    tiny = f"{directory}/p-tiny.img"
+    for path, size in (empty, 1024 * 1024), (tiny, 1024):
+        with open(path, "wb") as file:
+            file.write(bytes(size))
+    images = {"gpt": [home, root], "dos": [empty, old, tiny]}
+    offsets = {}
+    before = {}
+    for table, partitions in images.items():
+        path = f"{directory}/{table}.img"
+        offsets[table] = make_partitioned_disk(path, table, partitions)
+        with open(path, "rb") as file:
+            before[table] = file.read()
+    # A table which is damaged in both places must not be used.
+    with open(f"{directory}/damaged.img", "wb") as file:
+        damaged = bytearray(before["gpt"])
+        damaged[512 + 30] ^= 1
+        damaged[-512 + 30] ^= 1
+        file.write(damaged)
+    m = Machine(qemu, build_dir, 2, None, writable=True, extra_disks=[
+        f"{directory}/{name}.img" for name in ("gpt", "dos", "damaged")])
+    try:
+        log = m.until(b"Type help for a list of commands.\r\n/ $ ")
+        for line in (b"partd: partition 1, 4 MiB", b"partd: partition 2, 32 MiB",
+                     b"partd: partition table is damaged",
+                     b"initd: partition 1 has no known filesystem",
+                     b"initd: partition 3 has no known filesystem"):
+            if line not in log:
+                raise Failure(f"no {line!r} in {log[-3000:]!r}")
+        expect(m.run(b"cat mnt/disk1/name mnt/disk2/name docs/note"), b"home\nold\na note\n")
+        expect(m.run(b"cat docs/long"), text)
+        for directory_name in (b"mnt/disk1", b"mnt/disk2"):
+            expect(m.run(b"cp docs/long " + directory_name), b"")
+            expect(m.run(b"cat " + directory_name + b"/long"), text)
+        expect(m.run(b"mv mnt/disk1/name docs"), b"")
+        time.sleep(2.5)
+    finally:
+        m.close()
+    for table, partitions in images.items():
+        with open(f"{directory}/{table}.img", "rb") as file:
+            after = file.read()
+        at = 0
+        for image, offset in zip(partitions, offsets[table]):
+            size = os.path.getsize(image)
+            if after[at:offset] != before[table][at:offset]:
+                raise Failure(f"{table}: changed outside of the partitions")
+            with open(image, "wb") as file:
+                file.write(after[offset:offset + size])
+            at = offset + size
+        if after[at:] != before[table][at:]:
+            raise Failure(f"{table}: changed after the partitions")
+    for image in (home, root, old):
+        check_disk(image, clean=True)
+    expect(read_file(home, "long"), text)
+    expect(read_file(old, "long"), text)
+    expect(read_file(root, "docs/name"), b"home\n")
+
+
 def test_without_disk(qemu, build_dir):
     m = Machine(qemu, build_dir, 2, None, arguments=None)
     try:
@@ -662,7 +752,8 @@ def main():
         threads = [threading.Thread(target=check, args=args) for args in (
             ("without a disk", test_without_disk), ("two disks", test_two_disks, disk),
             ("namespace file", test_namespace_file, directory), ("same labels", test_same_labels, directory),
-            ("root argument", test_root_argument, directory), *writing,
+            ("root argument", test_root_argument, directory),
+            ("partitions", test_partitions, directory, disk, text), *writing,
             *((f"{n} CPUs", test_with_disk, n, disk, text) for n in (1, 2, 4)))]
         for thread in threads:
             thread.start()

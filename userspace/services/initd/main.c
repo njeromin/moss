@@ -13,6 +13,7 @@
 #include <serial/client.h>
 #include <services/clock.h>
 #include <services/filesystem.h>
+#include <services/partitions.h>
 #include <services/pci.h>
 #include <services/serial.h>
 #include "mounts.h"
@@ -35,7 +36,39 @@ static bool find_program(const char* name, struct cpio_file* file) {
   return true;
 }
 
-// Any disk may have a filesystem, which ext2d finds out.
+// Use the filesystem on a partition, if it has one. The channel can also be to a whole
+// disk. Takes it over.
+static void use_partition(uint32_t number, uint32_t disk) {
+  const char* name;
+  struct cpio_file driver;
+  int status = filesystem_find(disk, &name);
+  if (status != BLK_OK) {
+    log_line("initd: cannot read partition %u (error -%u)", number,
+             (unsigned)-status);
+  } else if (name == NULL && number == BLK_WHOLE_DISK) {
+    log_line("initd: disk has no known filesystem");
+  } else if (name == NULL) {
+    log_line("initd: partition %u has no known filesystem", number);
+  }
+  if (status != BLK_OK || name == NULL || !find_program(name, &driver)) {
+    sys_cap_delete(disk);
+    return;
+  }
+  uint32_t channel;
+  int err = filesystem_start(disk, date, &driver, &channel);
+  if (err != SYS_OK) {
+    log_line("initd: cannot start %s (error -%u)", name, (unsigned)-err);
+    return;
+  }
+  // This also waits until the driver is ready, or has given up.
+  struct fsd_attr attr;
+  if (fsd_client_stat(channel, &attr) != FSD_SUCCESS) {
+    fsd_client_close(channel);  // The driver has said why.
+  } else {
+    mounts_add(channel);
+  }
+}
+
 static void use_disk(uint32_t disk) {
   struct blk_info info;
   int status = blk_get_info(disk, &info);
@@ -45,23 +78,21 @@ static void use_disk(uint32_t disk) {
     return;
   }
   log_line("initd: disk has %u sectors", (unsigned)info.sectors);
-  struct cpio_file ext2d;
-  if (!find_program("ext2d", &ext2d)) {
+  struct cpio_file partd;
+  if (!find_program("partd", &partd)) {
     sys_cap_delete(disk);
     return;
   }
-  uint32_t channel;
-  int err = filesystem_start(disk, date, &ext2d, &channel);
+  uint32_t partitions;
+  int err = partitions_start(disk, &partd, &partitions);
   if (err != SYS_OK) {
-    log_line("initd: cannot start ext2d (error -%u)", (unsigned)-err);
+    log_line("initd: cannot start partd (error -%u)", (unsigned)-err);
     return;
   }
-  // This also waits until ext2d is ready, or has given up.
-  struct fsd_attr attr;
-  if (fsd_client_stat(channel, &attr) != FSD_SUCCESS) {
-    fsd_client_close(channel);  // ext2d has said why.
-  } else {
-    mounts_add(channel);
+  struct blk_partition partition;
+  uint32_t channel;
+  while (partitions_next(partitions, &partition, &channel)) {
+    use_partition(partition.number, channel);
   }
 }
 
