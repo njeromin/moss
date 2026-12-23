@@ -4,18 +4,32 @@
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/os.hpp>
 
+extern "C" {
+#include <program/clock.h>
+#include <program/console.h>
+}
+
 namespace {
 
 constexpr uint64_t second = 1000000000;
 
+// NULL without a source of the date. Real time then starts at zero, like the other clock.
+const struct clock_page *date = nullptr;
+
 bool is_known(int clock) {
-	// There is no source of the date yet, so real time starts at zero too.
 	return clock == CLOCK_MONOTONIC || clock == CLOCK_REALTIME;
 }
 
 } // namespace
 
 namespace os {
+
+void open_clock() {
+	uintptr_t address;
+	if (sys_vspace_map(CAP_SLOT_VSPACE, PROGRAM_SLOT_CLOCK, VADDR_ANY, 0, FRAME_SIZE,
+			PROT_READ, &address) == SYS_OK)
+		date = reinterpret_cast<const struct clock_page *>(address);
+}
 
 uint64_t to_timeout(const struct timespec *time) {
 	if (!time)
@@ -38,6 +52,8 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
 		return EINVAL;
 	if (int error = sys_clock_get(&now); error != SYS_OK)
 		return os::from_syscall(error);
+	if (clock == CLOCK_REALTIME)
+		now += clock_page_offset(date);
 	*secs = now / second;
 	*nanos = now % second;
 	return 0;

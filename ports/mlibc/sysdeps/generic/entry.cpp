@@ -35,6 +35,8 @@ extern "C" [[noreturn]] void __mlibc_entry(int (*main)(int argc, char **argv, ch
 	if (program_get_arguments(arguments, &count) != SYS_OK)
 		count = 0;
 
+	os::open_clock();
+
 	uintptr_t *next = start;
 	*next++ = count;
 	for (size_t i = 0; i < count; i++)

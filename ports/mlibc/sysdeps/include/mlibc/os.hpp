@@ -16,6 +16,9 @@ int from_fsd(int status);
 // The time to wait, for system calls with a timeout. NULL is forever.
 uint64_t to_timeout(const struct timespec *time);
 
+// Find the page with the date. This must run before anything else keeps a capability.
+void open_clock();
+
 // Allocate zeroed memory at a multiple of the alignment, which is a power of two. Free it
 // with AnonFree. Returns an errno value.
 int allocate_aligned(size_t size, size_t alignment, void **pointer);

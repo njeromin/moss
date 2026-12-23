@@ -51,6 +51,7 @@ foreach(cpu_count IN ITEMS 1 2)
             "systemtest: device range test passed"
             "systemtest: program test passed"
             "systemtest: process test passed"
+            "systemtest: clock test passed"
             "systemtest: DMA lifetime test passed"
             "systemtest: DMA device test passed"
             "systemtest: interrupt ownership test passed"

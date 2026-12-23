@@ -23,8 +23,9 @@ static int send_arguments(uint32_t channel, const char* const* arguments,
 }
 
 int program_start_console(const struct program* program, uint32_t console,
-                          uint32_t directory, const char* const* arguments,
-                          size_t count, uint32_t* ended) {
+                          uint32_t directory, uint32_t clock,
+                          const char* const* arguments, size_t count,
+                          uint32_t* ended) {
   uint32_t end;
   uint32_t program_end;
   int err =
@@ -42,6 +43,10 @@ int program_start_console(const struct program* program, uint32_t console,
       program_give(program, console, PROGRAM_SLOT_CONSOLE),
       directory != CAP_SLOT_NULL
           ? program_give(program, directory, PROGRAM_SLOT_DIRECTORY)
+          : SYS_OK,
+      clock != CAP_SLOT_NULL
+          ? sys_cap_copy(clock, program->cnode, PROGRAM_SLOT_CLOCK,
+                         CAP_RIGHT_READ, NULL)
           : SYS_OK,
   };
   for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); ++i) {

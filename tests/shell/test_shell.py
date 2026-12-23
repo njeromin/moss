@@ -1,5 +1,6 @@
 """Boot with an ext2 disk, type at the shell, and check what it shows."""
 
+import datetime
 import os
 import random
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 import threading
 
 TIMEOUT = 45
+DATE = datetime.datetime(2031, 2, 3, 4, 5, 6, tzinfo=datetime.timezone.utc)
 CTRL_C = b"\x03"
 CTRL_D = b"\x04"
 # These need mlibc.
@@ -40,7 +42,8 @@ class Machine:
                 "-cpu", "rv64,ssdbltrp=true,smdbltrp=true,zicfilp=true",
                 "-m", "1G", "-smp", str(cpu_count),
                 "-kernel", f"{build_dir}/kernel.elf",
-                "-initrd", f"{build_dir}/initramfs.cpio", "-nographic"]
+                "-initrd", f"{build_dir}/initramfs.cpio", "-nographic",
+                "-rtc", f"base={DATE:%Y-%m-%dT%H:%M:%S}"]
         if disk is not None:
             args += ["-drive", f"if=none,id=d,format=raw,readonly=on,file={disk}",
                      "-device", "virtio-blk-pci,drive=d,iommu_platform=on,"
@@ -271,6 +274,15 @@ def test_lua(m, text):
     expect(m.run(b"lua -e 'print(io.open(\"new\", \"w\"))'"),
            b"nil\tnew: Read-only file system (EROFS)\t30\n")
     expect(m.run(b"lua -e 'os.exit(5)'"), b"lua: exited with status 5\n")
+
+    shown = m.run(b"lua -e 'print(os.time(), os.date(\"%Y-%m-%d %H:%M:%S\"))'")
+    seconds, date = shown.decode().rstrip("\n").split("\t")
+    start = int(DATE.timestamp())
+    # The date is read twice, and a second may begin in between.
+    expected = [f"{DATE + datetime.timedelta(seconds=int(seconds) - start + i):%Y-%m-%d %H:%M:%S}"
+                for i in (0, 1)]
+    if not start <= int(seconds) <= start + TIMEOUT or date not in expected:
+        raise Failure(f"wrong date: {shown!r}")
 
     m.send(b"lua\r")
     m.until(b"\r\n> ")

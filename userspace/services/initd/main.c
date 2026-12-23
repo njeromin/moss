@@ -9,6 +9,7 @@
 #include <fsd/client.h>
 #include <program/console.h>
 #include <program/program.h>
+#include <services/clock.h>
 #include <services/filesystem.h>
 #include <services/pci.h>
 #include <services/serial.h>
@@ -22,6 +23,9 @@ static size_t initramfs_size;
 
 // Root directory of the first filesystem, if there is one.
 static uint32_t root = CAP_SLOT_NULL;
+
+// Page which tells the date, if there is a clock.
+static uint32_t date = CAP_SLOT_NULL;
 
 static bool find_program(const char* name, struct cpio_file* file) {
   if (cpio_find(initramfs, initramfs_size, name, file) != 0) {
@@ -88,6 +92,20 @@ static void use_pci(const void* dtb) {
   }
 }
 
+static void use_clock(const void* dtb) {
+  struct fdt_device device;
+  struct cpio_file driver;
+  const char* name = clock_find(dtb, &device);
+  if (name == NULL || !find_program(name, &driver)) {
+    return;
+  }
+  int err = clock_start(&device, &driver, &date);
+  if (err != SYS_OK) {
+    log_line("initd: cannot start %s (error -%u)", name, (unsigned)-err);
+    date = CAP_SLOT_NULL;
+  }
+}
+
 static int start_shell(const struct cpio_file* shell, uint32_t control,
                        uint32_t* ended) {
   static const char* const arguments[] = {"shell"};
@@ -110,7 +128,7 @@ static int start_shell(const struct cpio_file* shell, uint32_t control,
     log_line("initd: cannot open the root directory");
     directory = CAP_SLOT_NULL;
   }
-  return program_start_console(&program, serial, directory, arguments, 1,
+  return program_start_console(&program, serial, directory, date, arguments, 1,
                                ended);
 }
 
@@ -162,6 +180,7 @@ int main(void) {
     log_line("initd: cannot map initramfs (error -%u)", (unsigned)-err);
     return 1;
   }
+  use_clock(dtb);
   use_pci(dtb);
   use_serial(dtb);
   return 0;

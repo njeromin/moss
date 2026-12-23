@@ -22,6 +22,16 @@ struct running {
   uint32_t ended;
 };
 
+// Given to every program. CAP_SLOT_NULL if there is none.
+static uint32_t clock = CAP_SLOT_NULL;
+
+void run_init(void) {
+  size_t size;
+  if (sys_frame_info(PROGRAM_SLOT_CLOCK, &size) == SYS_OK) {
+    clock = PROGRAM_SLOT_CLOCK;
+  }
+}
+
 static const char* read_file(uint32_t file, uint64_t file_size, void** contents,
                              size_t* size) {
   if (file_size > MAX_PROGRAM_SIZE) {
@@ -78,8 +88,8 @@ static int start(const struct program* program, uint32_t directory,
     sys_cap_delete(running->process);
     return err;
   }
-  err = program_start_console(program, program_end, directory, arguments, count,
-                              &running->ended);
+  err = program_start_console(program, program_end, directory, clock, arguments,
+                              count, &running->ended);
   if (err != SYS_OK) {
     sys_cap_delete(running->console);
     sys_cap_delete(running->process);

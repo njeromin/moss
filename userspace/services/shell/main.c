@@ -3,6 +3,7 @@
 #include "commands.h"
 #include "console.h"
 #include "line.h"
+#include "run.h"
 #include "text.h"
 
 #define MAX_LINE 1024
@@ -10,6 +11,7 @@
 // An interactive shell. It is a console program like those it starts.
 int main(void) {
   static char line[MAX_LINE];
+  run_init();
   commands_init();
   console_print("\nType help for a list of commands.\n");
   for (;;) {

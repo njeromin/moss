@@ -8,11 +8,13 @@
 #include <blk/client.h>
 #include <fsd/client.h>
 #include <serial/client.h>
+#include <services/clock.h>
 #include <services/filesystem.h>
 #include <services/pci.h>
 #include <services/serial.h>
 #include "affinity_test.h"
 #include "blk_test.h"
+#include "clock_test.h"
 #include "device_range_test.h"
 #include "dma_test.h"
 #include "fp_test.h"
@@ -100,6 +102,18 @@ static void test_disk(uint32_t disk) {
   sys_cap_delete(disk);
 }
 
+static bool test_clock(const void* dtb) {
+  struct fdt_device device;
+  struct cpio_file driver;
+  const char* name = clock_find(dtb, &device);
+  if (name == NULL) {
+    log_line("systemtest: there is no clock");
+    return true;
+  }
+  return find_program(name, &driver) &&
+         passed("clock", clock_test(&device, &driver));
+}
+
 static bool test_devices(const void* dtb, const struct cpio_file* pcid) {
   uint32_t devices;
   int err = pci_start(dtb, pcid, &devices);
@@ -182,7 +196,7 @@ int main(void) {
       !passed("program", program_test(pcid.data, pcid.size)) ||
       !passed("limits", limits_test(testchild.data, testchild.size)) ||
       !passed("process", process_test(testchild.data, testchild.size)) ||
-      !test_devices(dtb, &pcid)) {
+      !test_clock(dtb) || !test_devices(dtb, &pcid)) {
     return 1;
   }
   log_line("systemtest: finished");

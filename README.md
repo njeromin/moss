@@ -41,4 +41,4 @@ mke2fs -t ext2 -d /path/to/directory /path/to/disk.img 64M
 
 The Lua interpreter is built with it, as `userspace/lua.elf`. Copy that to `/bin/lua` on a disk, then type `lua` for a prompt or `lua script.lua` to run a script.
 
-There is no `fork`, dynamic linking or date yet, and files can only be read.
+There is no `fork` or dynamic linking yet, and files can only be read. The date is in UTC, and comes from the real-time clock of the machine.
