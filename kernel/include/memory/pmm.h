@@ -38,7 +38,7 @@ struct pmm_ctx {
   size_t free_count;
 };
 
-// Boot-only initialization, completed before other harts allocate memory.
+// Boot-only initialisation, completed before other harts allocate memory.
 enum pmm_result pmm_init(void);
 
 // Allocation/free are serialised and preserve the caller's interrupt state.

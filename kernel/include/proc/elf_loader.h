@@ -18,7 +18,7 @@ enum elf_loader_status {
   ELF_LOAD_ERR_MAP_FAILED = -5,
 };
 
-// Bootstrap ELF loader for initial user programmes (such as initd).
+// Bootstrap ELF loader for initial user programs (such as initd).
 // Parses static PT_LOAD segments, allocates physical frames, maps them into
 // the process address space, zeroes BSS regions, and returns the entry point.
 // After a failure, segments which were already loaded stay until the process is

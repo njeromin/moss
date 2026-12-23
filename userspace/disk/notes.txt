@@ -1,0 +1,1 @@
+Type "lua note.lua some words" to add a line here, and "cat notes.txt" to see it.

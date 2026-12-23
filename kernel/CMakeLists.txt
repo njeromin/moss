@@ -31,14 +31,21 @@ if(KERNEL_SOURCES)
         if(INITRAMFS_ARCHIVE)
             list(APPEND run_extra_args "-DINITRAMFS=${INITRAMFS_ARCHIVE}")
         endif()
-        set(QEMU_DISK "" CACHE FILEPATH
-            "Raw disk image which the run and debug targets attach, or empty for none")
+        set(QEMU_DISK "" CACHE STRING
+            "Raw disk image for the run and debug targets, none, or empty for the default")
+        set(run_disk "${QEMU_DISK}")
+        if(run_disk STREQUAL "none")
+            set(run_disk "")
+        elseif(run_disk STREQUAL "" AND TARGET disk)
+            set(run_disk "${DEFAULT_DISK}")
+            list(APPEND run_dependencies disk)
+        endif()
         foreach(mode IN ITEMS run debug)
             add_custom_target(${mode}
                 COMMAND "${CMAKE_COMMAND}"
                     "-DKERNEL_ELF=$<TARGET_FILE:kernel>"
                     ${run_extra_args}
-                    "-DDISK=${QEMU_DISK}"
+                    "-DDISK=${run_disk}"
                     "-DMODE=${mode}"
                     -P "${PROJECT_SOURCE_DIR}/cmake/run-riscv64.cmake"
                 DEPENDS ${run_dependencies}

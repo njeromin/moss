@@ -50,7 +50,7 @@ target_link_libraries(userspace_crt PUBLIC userspace_options)
 
 find_program(PYTHON NAMES python3 python REQUIRED)
 
-# User-space libraries and programme subdirectories
+# User-space libraries and program subdirectories
 add_subdirectory(libfsd)
 add_subdirectory(libprogram)
 add_subdirectory(libpci)
@@ -75,19 +75,19 @@ endif()
 set(INITRAMFS_ARCHIVE "${PROJECT_BINARY_DIR}/initramfs.cpio" CACHE FILEPATH
     "Path to generated initramfs CPIO archive")
 
-# Package programmes into a CPIO newc archive. Each is a target, or name=target to
+# Package programs into a CPIO newc archive. Each is a target, or name=target to
 # give it another name in the archive.
 function(add_initramfs output)
     set(entries)
     set(targets)
-    foreach(programme IN LISTS ARGN)
-        string(REGEX MATCH "^([^=]+)=(.+)$" renamed "${programme}")
+    foreach(program IN LISTS ARGN)
+        string(REGEX MATCH "^([^=]+)=(.+)$" renamed "${program}")
         if(renamed)
             set(name "${CMAKE_MATCH_1}")
             set(target "${CMAKE_MATCH_2}")
         else()
-            set(name "${programme}")
-            set(target "${programme}")
+            set(name "${program}")
+            set(target "${program}")
         endif()
         list(APPEND entries "--entry" "$<TARGET_FILE:${target}>:${name}")
         list(APPEND targets "${target}")
@@ -108,6 +108,30 @@ add_initramfs("${INITRAMFS_ARCHIVE}" initd shell ${SERVICES})
 # The kernel starts whatever is called initd.
 set(TEST_INITRAMFS_ARCHIVE "${PROJECT_BINARY_DIR}/initramfs-test.cpio")
 add_initramfs("${TEST_INITRAMFS_ARCHIVE}" initd=systemtest testchild ${SERVICES})
+
+# A disk for the run and debug targets, which keeps what is written to it.
+find_program(MKE2FS mke2fs PATHS /sbin /usr/sbin)
+find_program(E2FSCK e2fsck PATHS /sbin /usr/sbin)
+find_program(DEBUGFS debugfs PATHS /sbin /usr/sbin)
+if(MKE2FS AND E2FSCK AND DEBUGFS)
+    set(DEFAULT_DISK "${PROJECT_BINARY_DIR}/disk.img" CACHE INTERNAL "")
+    set(disk_programs hello)
+    if(TARGET lua)
+        list(APPEND disk_programs lua)
+    endif()
+    set(disk_entries)
+    foreach(program IN LISTS disk_programs)
+        list(APPEND disk_entries "${program}=$<TARGET_FILE:${program}>")
+    endforeach()
+    add_custom_target(disk
+        COMMAND "${PYTHON}" "${PROJECT_SOURCE_DIR}/cmake/update_disk.py"
+            --image "${DEFAULT_DISK}" --files "${CMAKE_CURRENT_SOURCE_DIR}/disk"
+            ${disk_entries}
+        DEPENDS ${disk_programs}
+        VERBATIM)
+else()
+    message(STATUS "No default disk, which needs mke2fs, e2fsck and debugfs")
+endif()
 
 add_custom_target(initramfs ALL
     DEPENDS "${INITRAMFS_ARCHIVE}" "${TEST_INITRAMFS_ARCHIVE}")

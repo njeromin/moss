@@ -150,7 +150,7 @@ void paging_test(void) {
   CHECK(arch_paging_query(root, hole, &phys, &permissions) == PAGING_OK);
   CHECK(phys == 6 * GIB && permissions == PAGE_READ);
 
-  // Independently split a 2 MiB leaf without changing neighboring pages.
+  // Independently split a 2 MiB leaf without changing neighbouring pages.
   CHECK(arch_paging_unmap(root, 2 * GIB + 4096) == PAGING_OK);
   CHECK(level_at(root, 2 * GIB) == 0);
   CHECK(level_at(root, 2 * GIB + 4096) == -1);

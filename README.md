@@ -21,26 +21,28 @@ Run the kernel and bundled initramfs directly using the preconfigured CMake targ
 cmake --build --preset riscv64-debug --target run
 ```
 
-To attach a disk, set `QEMU_DISK` to a raw image. The `run` and `debug` targets use it until it is set to an empty value:
+This starts a shell; type `help` for its commands. It runs programs from the `/bin` directory of an ext2 disk.
+
+The `run` and `debug` targets use `disk.img` in the build directory. It is made the first time, with the files in `userspace/disk`, and its programs are updated each time. Everything else that is written to it is kept, until the image is deleted. This needs `mke2fs`, `e2fsck` and `debugfs`.
+
+To use another disk, set `QEMU_DISK` to a raw image, or to `none`. An empty value goes back to the default:
 
 ```sh
 cmake --preset riscv64-debug -DQEMU_DISK=/path/to/disk.img
 ```
 
-This starts a shell; type `help` for its commands. It can read files on an ext2 disk, and runs programs from its `/bin` directory. To make a disk from a directory:
+To make a disk from a directory:
 
 ```sh
-mkdir -p /path/to/directory/bin
-cp build/riscv64-debug/userspace/hello.elf /path/to/directory/bin/hello
 mke2fs -t ext2 -d /path/to/directory /path/to/disk.img 64M
 ```
 
-Programs can write to the disk, so keep a copy of images which matter. If the machine stops within about a second of a write, the disk can only be read until it has been checked with `e2fsck -f /path/to/disk.img`.
+Programs can write to the disk, so keep a copy of images which matter. If the machine stops within about a second of a write, the disk can only be read until it has been checked with `e2fsck -f /path/to/disk.img`. That is done for the default disk each time.
 
 ### Programs with a standard C library
 
 [mlibc](https://github.com/managarm/mlibc) is used to run programs written for POSIX. It is downloaded and built if [Meson](https://mesonbuild.com) 1.3 or newer, Ninja and Git are installed, and left out otherwise. The port is in `ports/mlibc`, and `userspace/tests/mlibctest` shows how to build a program with it.
 
-The Lua interpreter is built with it, as `userspace/lua.elf`. Copy that to `/bin/lua` on a disk, then type `lua` for a prompt or `lua script.lua` to run a script.
+The Lua interpreter is built with it, and is on the default disk. Type `lua` for a prompt or `lua script.lua` to run a script. For other disks, copy `userspace/lua.elf` to `/bin/lua`.
 
 There is no `fork` or dynamic linking yet. Files can be written, but their permissions and dates cannot be set. The date is in UTC, and comes from the real-time clock of the machine.

@@ -1,4 +1,4 @@
-# The Lua interpreter, https://www.lua.org. Copy lua.elf to /bin/lua on a disk.
+# The Lua interpreter, https://www.lua.org.
 if(NOT TARGET mlibc)
     return()
 endif()
