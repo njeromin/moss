@@ -36,6 +36,7 @@ extern "C" [[noreturn]] void __mlibc_entry(int (*main)(int argc, char **argv, ch
 		count = 0;
 
 	os::open_clock();
+	os::open_console();
 
 	uintptr_t *next = start;
 	*next++ = count;

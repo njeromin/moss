@@ -49,6 +49,9 @@
 // What was passed to SYSCALL_PROCESS_EXIT, or by the last of its tasks to
 // SYSCALL_EXIT, as an int. Zero unless the state is VSPACE_EXITED.
 #define VSPACE_EXIT_STATUS 4
+// How much more memory it can use now, given what others use. A process which can use
+// all of that also takes it from its creator, whose reservation counts what both use.
+#define VSPACE_MEMORY_AVAILABLE 5
 
 #define VSPACE_ALIVE 0  // Or not started yet.
 #define VSPACE_EXITED 1

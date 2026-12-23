@@ -528,6 +528,8 @@ void syscall_handler(size_t syscall_num,
           *ret1 = (trap_register_t)info.reserved;
         } else if (args[1] == VSPACE_MEMORY_LIMIT) {
           *ret1 = (trap_register_t)info.limit;
+        } else if (args[1] == VSPACE_MEMORY_AVAILABLE) {
+          *ret1 = (trap_register_t)info.available;
         } else if (args[1] == VSPACE_STATE) {
           *ret1 = (trap_register_t)end.state;
         } else if (args[1] == VSPACE_EXIT_STATUS) {

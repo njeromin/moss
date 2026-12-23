@@ -30,4 +30,7 @@ int allocate_aligned(size_t size, size_t alignment, void **pointer);
 int console_read(void *buffer, size_t size, size_t *actual);
 int console_write(const void *data, size_t size);
 
+// Keep some memory, to be able to write to the console without any other.
+void open_console();
+
 } // namespace os

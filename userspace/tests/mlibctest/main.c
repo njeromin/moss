@@ -250,6 +250,10 @@ int main(int argc, char** argv) {
         block[size - 1] = 1;
       }
     }
+    // Including the last page, which malloc may be unable to use.
+    while (mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+                -1, 0) != MAP_FAILED) {
+    }
     printf("%s\n", total > (size_t)256 << 20 ? "hoarded" : "too little");
     getchar();
     return 0;

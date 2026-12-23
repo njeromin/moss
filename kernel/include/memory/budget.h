@@ -44,6 +44,7 @@ struct memory_budget_info {
   size_t used;  // Without its spare page, but with those of budgets below.
   size_t reserved;
   size_t limit;
+  size_t available;  // What can still be charged, given all budgets above too.
 };
 
 int init_memory_budgets(void);

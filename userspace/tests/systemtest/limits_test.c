@@ -56,7 +56,10 @@ static int test_info(void) {
   uint32_t vspace;
   size_t before = own_used();
   if (before == 0 || query(CAP_SLOT_VSPACE, VSPACE_MEMORY_LIMIT) <= before ||
-      sys_vspace_info(CAP_SLOT_VSPACE, VSPACE_EXIT_STATUS + 1, NULL) !=
+      query(CAP_SLOT_VSPACE, VSPACE_MEMORY_AVAILABLE) == 0 ||
+      query(CAP_SLOT_VSPACE, VSPACE_MEMORY_AVAILABLE) >
+          query(CAP_SLOT_VSPACE, VSPACE_MEMORY_LIMIT) - before ||
+      sys_vspace_info(CAP_SLOT_VSPACE, VSPACE_MEMORY_AVAILABLE + 1, NULL) !=
           SYS_ERR_INVALID_ARG ||
       sys_vspace_info(CAP_SLOT_CNODE, 0, NULL) != SYS_ERR_INVALID_CAP) {
     return 1;

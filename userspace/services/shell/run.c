@@ -9,6 +9,9 @@
 #include "console.h"
 
 #define MAX_PROGRAM_SIZE (16 * 1024 * 1024)
+// Programs leave this for the shell, which needs memory to send what they print and to
+// stop them.
+#define MEMORY_KEPT (1024 * 1024)
 // How long to wait for a program to be gone after stopping it.
 #define STOP_NS 1000000000ULL
 
@@ -192,8 +195,13 @@ const char* run(uint32_t file, uint64_t file_size, uint32_t directory,
     return problem;
   }
   struct program program;
-  // It can use all memory which is not reserved for the shell or the services.
-  int err = program_load(contents, size, 0, MEMORY_UNLIMITED, &program);
+  // It can use all memory which is not needed for the shell or the services.
+  size_t available = 0;
+  sys_vspace_info(CAP_SLOT_VSPACE, VSPACE_MEMORY_AVAILABLE, &available);
+  int err = available > MEMORY_KEPT
+                ? program_load(contents, size, 0, available - MEMORY_KEPT,
+                               &program)
+                : SYS_ERR_NO_MEM;
   free(contents);
   if (err != SYS_OK) {
     fsd_client_close(directory);

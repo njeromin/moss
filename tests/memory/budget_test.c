@@ -200,6 +200,11 @@ static void test_refusal(struct memory_budget* root) {
   assert(memory_budget_charge(low, 500));
   assert(!memory_budget_charge(low, SIZE_MAX - 100));
   assert(memory_budget_get(low).used == 500);
+  size_t available = memory_budget_get(low).available;
+  assert(memory_budget_charge(low, available));
+  assert(memory_budget_get(low).available == 0);
+  assert(!memory_budget_charge(low, 1));
+  memory_budget_uncharge(low, available);
   assert(memory_budget_get(top).used == 1000 + PAGE);
   assert(memory_budget_create(top, SIZE_MAX, SIZE_MAX) == NULL);
   assert(memory_budget_create(top, 2, 1) == NULL);

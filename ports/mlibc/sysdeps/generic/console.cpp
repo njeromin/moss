@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <string.h>
+#include <time.h>
 #include <frg/mutex.hpp>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/lock.hpp>
@@ -27,6 +28,40 @@ char line[1024];
 size_t line_size;
 size_t line_given;
 bool line_complete;
+
+// Memory for a message, which the kernel takes from the program. It is given back when
+// there is no other, so that a program can still say that it has run out.
+constexpr size_t reserve_size = 2 * FRAME_SIZE;
+void *reserve;
+
+void keep_reserve() {
+	void *memory;
+	if (__atomic_load_n(&reserve, __ATOMIC_RELAXED) || mlibc::sysdep<AnonAllocate>(reserve_size, &memory))
+		return;
+	void *none = nullptr;
+	if (!__atomic_compare_exchange_n(&reserve, &none, memory, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+		mlibc::sysdep<AnonFree>(memory, reserve_size);
+}
+
+// Send what fits in one message.
+int send(const char *data, size_t size) {
+	int error = serial_write(PROGRAM_SLOT_CONSOLE, data, size);
+	if (error != SYS_ERR_NO_MEM)
+		return error;
+	if (void *memory = __atomic_exchange_n(&reserve, nullptr, __ATOMIC_ACQ_REL); memory)
+		mlibc::sysdep<AnonFree>(memory, reserve_size);
+	// Earlier messages use memory until they have been read.
+	for (int tries = 0; tries < 100; tries++) {
+		error = serial_write(PROGRAM_SLOT_CONSOLE, data, size);
+		if (error != SYS_ERR_NO_MEM)
+			break;
+		time_t seconds = 0;
+		long nanoseconds = 1000000;
+		mlibc::sysdep<Sleep>(CLOCK_MONOTONIC, &seconds, &nanoseconds);
+	}
+	keep_reserve();
+	return error;
+}
 
 bool is_continuation(char c) {
 	return (c & 0xc0) == 0x80;
@@ -102,8 +137,20 @@ int console_read(void *buffer, size_t size, size_t *actual) {
 	return 0;
 }
 
+void open_console() {
+	keep_reserve();
+}
+
 int console_write(const void *data, size_t size) {
-	return serial_write(PROGRAM_SLOT_CONSOLE, data, size) == SYS_OK ? 0 : EIO;
+	auto bytes = static_cast<const char *>(data);
+	while (size) {
+		size_t length = size < CHANNEL_MAX_MESSAGE_BYTES ? size : CHANNEL_MAX_MESSAGE_BYTES;
+		if (send(bytes, length) != SYS_OK)
+			return EIO;
+		bytes += length;
+		size -= length;
+	}
+	return 0;
 }
 
 } // namespace os

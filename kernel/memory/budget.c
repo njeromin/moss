@@ -176,13 +176,30 @@ void memory_budget_close(struct memory_budget* budget) {
   spin_unlock_irqrestore(&budget_lock, irq);
 }
 
+static size_t available_locked(const struct memory_budget* budget) {
+  size_t available = SIZE_MAX;
+  // What is reserved below a level is already counted in it.
+  size_t counted = 0;
+  for (; budget != NULL; budget = budget->parent) {
+    size_t room = budget->limit - budget->used;
+    if (room < available && counted < available - room) {
+      available = room + counted;
+    }
+    size_t unused =
+        budget->reserved > budget->used ? budget->reserved - budget->used : 0;
+    counted = unused < SIZE_MAX - counted ? counted + unused : SIZE_MAX;
+  }
+  return available;
+}
+
 struct memory_budget_info
 memory_budget_get(const struct memory_budget* budget) {
   bool irq = spin_lock_irqsave(&budget_lock);
   struct memory_budget_info info = {
       .used = budget->used - (budget->spare != 0 ? PMM_FRAME_SIZE : 0),
       .reserved = budget->reserved,
-      .limit = budget->limit};
+      .limit = budget->limit,
+      .available = available_locked(budget)};
   spin_unlock_irqrestore(&budget_lock, irq);
   return info;
 }
