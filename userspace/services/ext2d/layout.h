@@ -50,11 +50,14 @@ struct superblock {
   uint32_t features_compat;
   uint32_t features_incompat;
   uint32_t features_read_only;
+  uint8_t uuid[16];
+  char label[16];  // Only ends with a null byte if it is shorter.
 };
 
 _Static_assert(offsetof(struct superblock, write_time) == 48 &&
                    offsetof(struct superblock, magic) == 56 &&
-                   offsetof(struct superblock, features_read_only) == 100,
+                   offsetof(struct superblock, features_read_only) == 100 &&
+                   offsetof(struct superblock, label) == 120,
                "matches the disk");
 
 struct group {

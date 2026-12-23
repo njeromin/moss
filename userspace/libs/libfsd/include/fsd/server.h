@@ -64,6 +64,9 @@ struct fsd_ops {
 
   // Release/dereference a node when a client connection closes.
   void (*release_node)(void* fs_ctx, void* node);
+
+  // Get the label and UUID of the filesystem.
+  int (*info)(void* fs_ctx, struct fsd_info* out_info);
 };
 
 // Whoever uses a connection and those opened through it, up to any which start

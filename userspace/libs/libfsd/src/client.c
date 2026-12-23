@@ -322,6 +322,21 @@ int fsd_client_sync(uint32_t channel) {
                              NULL);
 }
 
+int fsd_client_info(uint32_t channel, struct fsd_info* info) {
+  if (channel == 0 || info == NULL) {
+    return FSD_ERR_INVALID_ARG;
+  }
+  struct fsd_info_resp resp;
+  memory_set(&resp, 0, sizeof(resp));
+  int err = fsd_client_transact(channel, FSD_OP_INFO, NULL, 0, NULL, 0, &resp,
+                                sizeof(resp), NULL);
+  if (err == FSD_SUCCESS) {
+    *info = resp.info;
+    info->label[sizeof(info->label) - 1] = '\0';
+  }
+  return err;
+}
+
 void fsd_client_close(uint32_t channel) {
   if (channel != 0) {
     sys_cap_delete(channel);

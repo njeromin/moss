@@ -8,6 +8,7 @@
 // These include the terminating null byte.
 #define FSD_MAX_PATH_LEN 1024
 #define FSD_MAX_NAME_LEN 256
+#define FSD_MAX_LABEL_LEN 64
 #define FSD_MAX_PAYLOAD_LEN 3584
 #define FSD_MAX_DIRENTS_PER_RESP 13
 
@@ -24,6 +25,7 @@ enum fsd_opcode {
   FSD_OP_TRUNCATE = 9,
   FSD_OP_RENAME = 10,
   FSD_OP_SYNC = 11,
+  FSD_OP_INFO = 12,
 };
 
 // Node classifications
@@ -96,6 +98,14 @@ struct fsd_dirent {
   uint32_t type;  // enum fsd_node_type
   uint32_t name_len;
   char name[FSD_MAX_NAME_LEN];
+};
+
+#define FSD_UUID_LEN 16
+
+// What tells a filesystem apart from others. Neither has to be unique.
+struct fsd_info {
+  char label[FSD_MAX_LABEL_LEN];  // Empty if it has none.
+  uint8_t uuid[FSD_UUID_LEN];     // Zero if it has none.
 };
 
 // Operation payload structures
@@ -197,6 +207,11 @@ struct fsd_truncate_resp {
 struct fsd_rename_req {
   char path[FSD_MAX_PATH_LEN];
   char new_path[FSD_MAX_PATH_LEN];
+};
+
+// FSD_OP_INFO
+struct fsd_info_resp {
+  struct fsd_info info;
 };
 
 // FSD_OP_SYNC has no data. Once it succeeds, all earlier changes are on the disk.

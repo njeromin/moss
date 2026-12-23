@@ -802,6 +802,17 @@ static bool fsd_server_dispatch_message(struct fsd_server* server,
         fsd_server_send_reply(conn, hdr->txid, hdr->opcode, status, NULL, 0);
         break;
       }
+    case FSD_OP_INFO:
+      {
+        struct fsd_info_resp resp;
+        memory_set(&resp, 0, sizeof(resp));
+        int status = server->ops->info != NULL
+                         ? server->ops->info(server->fs_ctx, &resp.info)
+                         : FSD_ERR_NOT_SUPPORTED;
+        fsd_server_send_reply(conn, hdr->txid, hdr->opcode, status, &resp,
+                              status == FSD_SUCCESS ? sizeof(resp) : 0);
+        break;
+      }
     case FSD_OP_CLOSE:
       {
         fsd_server_send_reply(conn, hdr->txid, hdr->opcode, FSD_SUCCESS, NULL,

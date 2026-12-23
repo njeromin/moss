@@ -31,12 +31,22 @@ To use another disk, set `QEMU_DISK` to a raw image, or to `none`. An empty valu
 cmake --preset riscv64-debug -DQEMU_DISK=/path/to/disk.img
 ```
 
-`QEMU_EXTRA_DISK` adds a second disk in the same way, which appears as `/mnt/disk1`.
+`QEMU_EXTRA_DISK` adds a second disk in the same way.
+
+The first disk with the label `moss_root` is the root, or the first of all if there is none. `/etc/namespace` on it says where programs see the others:
+
+```
+# Path         What is there
+/home          label:home
+"/mnt/my usb"  uuid:01234567-89ab-cdef-0123-456789abcdef
+```
+
+Disks which are not in there appear as `/mnt/disk1` and so on. `mke2fs -L` or `e2label` give a disk a label.
 
 To make a disk from a directory:
 
 ```sh
-mke2fs -t ext2 -d /path/to/directory /path/to/disk.img 64M
+mke2fs -t ext2 -L moss_root -d /path/to/directory /path/to/disk.img 64M
 ```
 
 Programs can write to the disk, so keep a copy of images which matter. If the machine stops within about a second of a write, the disk can only be read until it has been checked with `e2fsck -f /path/to/disk.img`. That is done for the default disk each time.

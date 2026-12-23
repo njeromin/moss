@@ -1,0 +1,5 @@
+# Where programs see the other disks, which are found by their label or UUID. This is
+# read when the system starts. Disks which are not here are at /mnt/disk1 and so on.
+
+# /home          label:home
+# "/mnt/my usb"  uuid:01234567-89ab-cdef-0123-456789abcdef

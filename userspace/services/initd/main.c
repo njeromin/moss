@@ -14,6 +14,7 @@
 #include <services/filesystem.h>
 #include <services/pci.h>
 #include <services/serial.h>
+#include "mounts.h"
 
 // Enough to say what is wrong when other programs use up the memory.
 #define SHELL_MEMORY_RESERVED (4 * 1024 * 1024)
@@ -22,20 +23,10 @@
 static const void* initramfs;
 static size_t initramfs_size;
 
-// Root directories of the filesystems, and where programs see them. The first one is the
-// root.
-static const char* const mount_paths[] = {
-    "/",          "/mnt/disk1", "/mnt/disk2", "/mnt/disk3",
-    "/mnt/disk4", "/mnt/disk5", "/mnt/disk6", "/mnt/disk7"};
-#define MAX_FILESYSTEMS (sizeof(mount_paths) / sizeof(mount_paths[0]))
-_Static_assert(MAX_FILESYSTEMS <= PROGRAM_MAX_ENTRIES, "programs get all");
-static uint32_t filesystems[MAX_FILESYSTEMS];
-static size_t filesystem_count;
-
 // Page which tells the date, if there is a clock.
 static uint32_t date = CAP_SLOT_NULL;
 
-static bool find_program(const char* name, struct cpio_file* file) {
+static bool find_file(const char* name, struct cpio_file* file) {
   if (cpio_find(initramfs, initramfs_size, name, file) != 0) {
     log_line("initd: cannot find %s", name);
     return false;
@@ -54,7 +45,7 @@ static void use_disk(uint32_t disk) {
   }
   log_line("initd: disk has %u sectors", (unsigned)info.sectors);
   struct cpio_file ext2d;
-  if (!find_program("ext2d", &ext2d)) {
+  if (!find_file("ext2d", &ext2d)) {
     sys_cap_delete(disk);
     return;
   }
@@ -68,18 +59,14 @@ static void use_disk(uint32_t disk) {
   struct fsd_attr attr;
   if (fsd_client_stat(channel, &attr) != FSD_SUCCESS) {
     fsd_client_close(channel);  // ext2d has said why.
-  } else if (filesystem_count == MAX_FILESYSTEMS) {
-    log_line("initd: not using this filesystem, as there are too many");
-    fsd_client_close(channel);
   } else {
-    log_line("initd: this filesystem is %s", mount_paths[filesystem_count]);
-    filesystems[filesystem_count++] = channel;
+    mounts_add(channel);
   }
 }
 
 static void use_pci(const void* dtb) {
   struct cpio_file pcid;
-  if (!find_program("pcid", &pcid)) {
+  if (!find_file("pcid", &pcid)) {
     return;
   }
   uint32_t devices;
@@ -105,7 +92,7 @@ static void use_clock(const void* dtb) {
   struct fdt_device device;
   struct cpio_file driver;
   const char* name = clock_find(dtb, &device);
-  if (name == NULL || !find_program(name, &driver)) {
+  if (name == NULL || !find_file(name, &driver)) {
     return;
   }
   int err = clock_start(&device, &driver, &date);
@@ -143,24 +130,14 @@ static int start_shell(const struct cpio_file* shell, uint32_t control,
   clear_screen(serial);
   struct program_startup startup = {
       .argument_count = 1, .arguments = {"shell"}, .directory = "/"};
-  for (size_t i = 0; i < filesystem_count; ++i) {
-    struct namespace_entry* entry = &startup.entries[startup.entry_count];
-    if (fsd_client_open(filesystems[i], "/",
-                        FSD_OPEN_DIRECTORY | FSD_OPEN_NEW_CLIENT,
-                        &entry->channel, NULL) == FSD_SUCCESS) {
-      entry->path = mount_paths[i];
-      ++startup.entry_count;
-    } else {
-      log_line("initd: cannot open %s", mount_paths[i]);
-    }
-  }
+  mounts_open(&startup);
   return program_start_console(&program, serial, date, &startup, ended);
 }
 
 // Keep a shell running for as long as there is a serial port.
 static void use_shell(uint32_t control) {
   struct cpio_file shell;
-  if (!find_program("shell", &shell)) {
+  if (!find_file("shell", &shell)) {
     return;
   }
   do {
@@ -180,7 +157,7 @@ static void use_shell(uint32_t control) {
 
 static void use_serial(const void* dtb) {
   struct cpio_file driver;
-  if (!find_program("ns16550d", &driver)) {
+  if (!find_file("ns16550d", &driver)) {
     return;
   }
   uint32_t control;
@@ -207,6 +184,9 @@ int main(void) {
   }
   use_clock(dtb);
   use_pci(dtb);
+  struct cpio_file config;
+  bool has_config = find_file("namespace", &config);
+  mounts_arrange(has_config ? &config : NULL);
   use_serial(dtb);
   return 0;
 }

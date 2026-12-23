@@ -1,0 +1,4 @@
+# Where to find the root directory. The rest is in /etc/namespace there. If several
+# disks are like this, it is the first of them, and without any the first disk.
+
+/  label:moss_root

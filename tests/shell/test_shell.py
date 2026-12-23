@@ -504,6 +504,85 @@ def test_two_disks(qemu, build_dir, original):
     expect(read_file(disk, "docs/cat"), b"meow\n")
 
 
+def make_small_disk(path, files, *options):
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as tree:
+        for name, content in files.items():
+            os.makedirs(os.path.dirname(os.path.join(tree, name)), exist_ok=True)
+            with open(os.path.join(tree, name), "wb") as file:
+                file.write(content)
+        subprocess.run(["mke2fs", "-q", "-t", "ext2", *options, "-d", tree, path, "4M"],
+                       check=True)
+    return path
+
+
+NAMESPACE_FILE = b"""# Where the disks are.
+/home label:home
+"/my photos" uuid:01234567-89ab-cdef-0123-456789abcdef  # with a space
+/gone label:gone
+/home/again label:home
+/home uuid:01234567-89ab-cdef-0123-456789abcdef
+/ label:home
+oops
+"""
+
+
+def test_namespace_file(qemu, build_dir, directory):
+    """The root is neither the first disk nor the last one."""
+    with open(f"{build_dir}/userspace/testconsole.elf", "rb") as file:
+        program = file.read()
+    disks = [
+        make_small_disk(f"{directory}/other.img", {"name": b"other\n"}),
+        make_small_disk(f"{directory}/home.img", {"name": b"home\n"}, "-L", "home"),
+        make_small_disk(f"{directory}/root.img",
+                        {"name": b"root\n", "etc/namespace": NAMESPACE_FILE,
+                         "bin/testconsole": program}, "-L", "moss_root"),
+        # As long as a label can be, so it does not end on the disk.
+        make_small_disk(f"{directory}/photos.img", {"name": b"photos\n"}, "-L", "sixteen letters!",
+                        "-U", "01234567-89ab-cdef-0123-456789abcdef")]
+    m = Machine(qemu, build_dir, 2, None, extra_disks=disks)
+    try:
+        log = m.until(b"Type help for a list of commands.\r\n/ $ ")
+        for line in (b'disk 1 "" is at /mnt/disk1', b'disk 2 "home" is at /home',
+                     b'disk 3 "moss_root" is at /\r\n', b'disk 4 "sixteen letters!" is at /my photos',
+                     b"/etc/namespace line 4: there is no such disk",
+                     b"/etc/namespace line 5: this disk has another path already",
+                     b"/etc/namespace line 6: there is another disk at this path",
+                     b"/etc/namespace line 7: there is another disk at this path",
+                     b"/etc/namespace line 8: the path has to be absolute"):
+            if b"initd: " + line not in log:
+                raise Failure(f"no {line!r} in {log[-3000:]!r}")
+        if log.count(b"/etc/namespace line") != 5:
+            raise Failure(f"other problems in {log[-3000:]!r}")
+        expect(m.run(b"cat name home/name '/my photos/name' mnt/disk1/name"),
+               b"root\nhome\nphotos\nother\n")
+        listed = sorted(m.run(b"ls").split(b"\n"))
+        expect(listed, sorted([b"", b"name", b"etc/", b"bin/", b"home/", b"my photos/",
+                               b"mnt/", b"lost+found/"]))
+        expect(m.run(b"testconsole names"), b"/[/mnt/disk1][/home][/][/my photos]\n")
+    finally:
+        m.close()
+
+
+def test_same_labels(qemu, build_dir, directory):
+    """The root is the first with its label. For other paths, nothing says which is meant."""
+    config = {"etc/namespace": b"/same label:same\n"}
+    disks = [make_small_disk(f"{directory}/same{i}.img", {"name": b"%d\n" % i, **files},
+                             "-L", label)
+             for i, (label, files) in enumerate((
+                 ("same", {}), ("moss_root", config), ("moss_root", {}), ("same", {})))]
+    m = Machine(qemu, build_dir, 2, None, extra_disks=disks)
+    try:
+        log = m.until(b"Type help for a list of commands.\r\n/ $ ")
+        for line in (b"several disks are like this, using the first\r\n",
+                     b"/etc/namespace line 1: several disks are like this\r\n"):
+            if line not in log:
+                raise Failure(f"no {line!r} in {log[-2000:]!r}")
+        expect(m.run(b"cat name /mnt/disk1/name /mnt/disk2/name /mnt/disk3/name"),
+               b"1\n0\n2\n3\n")
+    finally:
+        m.close()
+
+
 def test_without_disk(qemu, build_dir):
     m = Machine(qemu, build_dir, 2, None)
     try:
@@ -533,7 +612,8 @@ def main():
 
         writing = [("writing", test_writing, disk, text)] if has_mlibc(build_dir) else []
         threads = [threading.Thread(target=check, args=args) for args in (
-            ("without a disk", test_without_disk), ("two disks", test_two_disks, disk), *writing,
+            ("without a disk", test_without_disk), ("two disks", test_two_disks, disk),
+            ("namespace file", test_namespace_file, directory), ("same labels", test_same_labels, directory), *writing,
             *((f"{n} CPUs", test_with_disk, n, disk, text) for n in (1, 2, 4)))]
         for thread in threads:
             thread.start()

@@ -39,6 +39,13 @@ int ext2_mount(struct ext2* fs, uint64_t disk_size) {
                    (super.features_incompat & FEATURE_INCOMPAT_FILETYPE) != 0,
       .clean = (super.state & (STATE_CLEAN | STATE_ERRORS)) == STATE_CLEAN,
   };
+  if (has_features) {
+    _Static_assert(sizeof(super.uuid) == sizeof(fs->info.uuid) &&
+                       sizeof(super.label) < sizeof(fs->info.label),
+                   "the rest of the label is zero");
+    memcpy(fs->info.uuid, super.uuid, sizeof(super.uuid));
+    memcpy(fs->info.label, super.label, sizeof(super.label));
+  }
   if (fs->first_block != (fs->block_size == 1024 ? 1 : 0) ||
       fs->block_count <= fs->first_block ||
       fs->block_count > disk_size / fs->block_size ||

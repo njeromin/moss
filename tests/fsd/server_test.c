@@ -363,8 +363,16 @@ static void release(void* context, void* node) {
   assert(((struct node*)node)->references-- > 0);
 }
 
+static int get_info(void* context, struct fsd_info* info) {
+  (void)context;
+  // Without an end, which the client has to add.
+  memset(info->label, 'l', sizeof(info->label));
+  info->uuid[15] = 7;
+  return FSD_SUCCESS;
+}
+
 static const struct fsd_ops writable = {lookup,  create, read, write,  getattr,
-                                        readdir, unlink_node, rename_node, truncate_node, sync_all, retain, release};
+                                        readdir, unlink_node, rename_node, truncate_node, sync_all, retain, release, get_info};
 static const struct fsd_ops read_only = {.lookup = lookup,
                                          .read = read,
                                          .getattr = getattr,
@@ -407,6 +415,9 @@ static void expect_open(uint32_t root, const char* path, uint32_t flags,
 
 static void test_paths(void) {
   uint32_t root = start(&writable);
+  struct fsd_info info;
+  assert(fsd_client_info(root, &info) == FSD_SUCCESS);
+  assert(strlen(info.label) == FSD_MAX_LABEL_LEN - 1 && info.uuid[15] == 7);
   expect_open(root, "", 0, FSD_SUCCESS, 0);
   expect_open(root, "/", 0, FSD_SUCCESS, 0);
   expect_open(root, "./dir/.", 0, FSD_SUCCESS, 1);
@@ -538,6 +549,8 @@ static void test_operations(void) {
   finish(root);
 
   root = start(&read_only);
+  struct fsd_info info;
+  assert(fsd_client_info(root, &info) == FSD_ERR_NOT_SUPPORTED);
   assert(fsd_client_rename(root, "file", "x") == FSD_ERR_READ_ONLY);
   assert(fsd_client_sync(root) == FSD_SUCCESS);
   assert(fsd_client_open(root, "file", FSD_OPEN_WRITE, &file, NULL) ==

@@ -23,6 +23,7 @@ struct ext2 {
   uint32_t inode_size;
   uint32_t first_inode;  // Which is not reserved.
   bool has_types;  // Directory entries include the type.
+  struct fsd_info info;
   bool clean;      // It was unmounted properly, and has no known errors.
 
   // The rest is for writing.

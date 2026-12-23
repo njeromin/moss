@@ -1,4 +1,5 @@
 add_library(libnamespace STATIC
+    src/config.c
     src/files.c
     src/namespace.c
 )

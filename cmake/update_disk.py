@@ -14,6 +14,9 @@ import sys
 import tempfile
 
 SIZE = "64M"
+# As in userspace/services/initd/namespace, so this is the root whatever else there is.
+LABEL = "moss_root"
+LABEL_OFFSET = 1024 + 120
 
 
 def run(*args: str, **options) -> subprocess.CompletedProcess:
@@ -34,7 +37,7 @@ def create(image: str, files: str, programs: dict[str, str]) -> None:
         for name, path in programs.items():
             shutil.copy(path, os.path.join(tree, "bin", name))
         new = os.path.join(temporary, "disk.img")
-        result = run("mke2fs", "-q", "-t", "ext2", "-d", tree, new, SIZE)
+        result = run("mke2fs", "-q", "-t", "ext2", "-L", LABEL, "-d", tree, new, SIZE)
         if result.returncode != 0:
             fail(image, result)
         # Only a complete image gets this name.
@@ -55,6 +58,14 @@ def update(image: str, programs: dict[str, str]) -> None:
         # This can happen if it was stopped while renaming something.
         sys.exit(f"{result.stdout.decode(errors='replace')}Check {image} with "
                  f"\"e2fsck -f\" and answer its questions, or delete it to get a new one.")
+    with open(image, "rb") as file:
+        file.seek(LABEL_OFFSET)
+        has_label = file.read(1) != b"\0"
+    if not has_label:
+        # From before it was given one.
+        result = run("debugfs", "-w", "-R", f"set_super_value volume_name {LABEL}", image)
+        if result.returncode != 0:
+            fail(image, result)
     for name, path in programs.items():
         with open(path, "rb") as file:
             wanted = file.read()

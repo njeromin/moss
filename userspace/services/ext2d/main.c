@@ -192,6 +192,12 @@ static int sync(void* context) {
   return err;
 }
 
+static int info(void* context, struct fsd_info* out) {
+  (void)context;
+  *out = fs.info;
+  return FSD_SUCCESS;
+}
+
 static void retain(void* context, void* node) {
   (void)context;
   ++((struct node*)node)->references;
@@ -217,6 +223,7 @@ static const struct fsd_ops read_only_operations = {
     .readdir = readdir,
     .retain_node = retain,
     .release_node = release,
+    .info = info,
 };
 
 static const struct fsd_ops operations = {
@@ -232,6 +239,7 @@ static const struct fsd_ops operations = {
     .sync = sync,
     .retain_node = retain,
     .release_node = release,
+    .info = info,
 };
 
 // Serve clients until all have gone.

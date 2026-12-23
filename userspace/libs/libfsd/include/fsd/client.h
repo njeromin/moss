@@ -49,5 +49,8 @@ int fsd_client_rename(uint32_t dir_channel, const char* path,
 // will do.
 int fsd_client_sync(uint32_t channel);
 
+// Get the label and UUID of the filesystem which a channel belongs to.
+int fsd_client_info(uint32_t channel, struct fsd_info* info);
+
 // Close and release a client channel endpoint.
 void fsd_client_close(uint32_t channel);
