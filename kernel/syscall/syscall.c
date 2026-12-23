@@ -538,22 +538,26 @@ void syscall_handler(size_t syscall_num,
 
         if (result != SYS_OK) {
           // Nothing to map.
-        } else if ((vaddr & PAGE_MASK) != 0 || vaddr < PAGE_SIZE ||
-                   vaddr >= USER_STACK_TOP ||
-                   map_size > USER_STACK_TOP - vaddr) {
+        } else if (vaddr != VADDR_ANY &&
+                   ((vaddr & PAGE_MASK) != 0 || vaddr < PAGE_SIZE ||
+                    vaddr >= USER_STACK_TOP ||
+                    map_size > USER_STACK_TOP - vaddr)) {
           result = SYS_ERR_INVALID_ARG;
         } else if (((flags & PAGE_WRITE) && !(cap.rights & CAP_RIGHT_WRITE)) ||
                    ((flags & PAGE_EXEC) && cap.type != CAP_TYPE_FRAME)) {
           result = SYS_ERR_RIGHTS;
         } else if (cap.type == CAP_TYPE_FRAME) {
           result = user_space_map_frame(&target_proc->memory_space, vaddr, view,
-                                        flags);
+                                        flags, &vaddr);
         } else {
           result = user_space_map_range(&target_proc->memory_space, vaddr, phys,
-                                        map_size, flags);
+                                        map_size, flags, &vaddr);
         }
         cap_release(&cap);
         *ret0 = (trap_register_t)result;
+        if (result == SYS_OK) {
+          *ret1 = (trap_register_t)vaddr;
+        }
         break;
       }
 

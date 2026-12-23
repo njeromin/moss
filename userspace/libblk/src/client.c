@@ -69,6 +69,8 @@ int blk_get_info(uint32_t channel, struct blk_info* info) {
   if (status == BLK_OK) {
     info->sectors = reply.sectors;
     info->read_only = (reply.flags & BLK_INFO_READ_ONLY) != 0;
+    info->block_size = reply.block_size;
+    info->max_transfer = reply.max_transfer;
   }
   return status;
 }

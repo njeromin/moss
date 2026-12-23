@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <syscall.h>
+#include <vm.h>
 #include "test_device.h"
 
 // PCI address 00:01.0.
@@ -11,8 +12,6 @@
 #define REQUESTER_ID (DEVICE << 3)
 
 // Free addresses in initd.
-#define BUFFER_VADDR 0x11000000ULL
-#define REUSE_VADDR 0x11010000ULL
 #define REUSE_FRAMES 16
 
 // Registers of iommu-testdev.
@@ -107,6 +106,7 @@ static int test_rights(void) {
   uint32_t frame;
   uint32_t read_only;
   uint32_t mapping;
+  void* address;
   if (create_context(&context) != SYS_OK ||
       sys_frame_alloc(1, CAP_SLOT_ANY, &frame) != SYS_OK ||
       sys_cap_copy(frame, CAP_SLOT_CNODE, CAP_SLOT_ANY, 1, 0, &read_only) !=
@@ -115,8 +115,8 @@ static int test_rights(void) {
                   &mapping) != SYS_ERR_RIGHTS ||
       sys_dma_map(context, read_only, 0, MAP_TO_END, PROT_READ | PROT_WRITE,
                   CAP_SLOT_ANY, &mapping) != SYS_ERR_RIGHTS ||
-      sys_vspace_map(CAP_SLOT_VSPACE, read_only, BUFFER_VADDR, 0, MAP_TO_END,
-                     PROT_READ | PROT_WRITE) != SYS_ERR_RIGHTS ||
+      vm_map(read_only, 0, MAP_TO_END, PROT_READ | PROT_WRITE, &address) !=
+          SYS_ERR_RIGHTS ||
       sys_dma_map(context, frame, 0, MAP_TO_END, PROT_NONE, CAP_SLOT_ANY,
                   &mapping) != SYS_ERR_INVALID_ARG ||
       sys_dma_map(context, frame, 0, MAP_TO_END, PROT_READ | PROT_EXEC,
@@ -217,22 +217,21 @@ static uint32_t device_write(uint64_t device_addr) {
 // it can reach memory which has been freed.
 static bool reused(void) {
   uint32_t frames[REUSE_FRAMES];
+  void* addresses[REUSE_FRAMES];
   bool found = false;
   for (unsigned i = 0; i < REUSE_FRAMES; ++i) {
     if (sys_frame_alloc(1, CAP_SLOT_ANY, &frames[i]) != SYS_OK ||
-        sys_vspace_map(CAP_SLOT_VSPACE, frames[i], REUSE_VADDR + i * FRAME_SIZE,
-                       0, MAP_TO_END, PROT_READ) != SYS_OK) {
+        vm_map(frames[i], 0, MAP_TO_END, PROT_READ, &addresses[i]) != SYS_OK) {
       return true;
     }
   }
   device_write(reuse_addr);
   for (unsigned i = 0; i < REUSE_FRAMES; ++i) {
-    found |= *(volatile uint32_t*)(REUSE_VADDR + i * FRAME_SIZE) != 0;
+    found |= *(volatile uint32_t*)addresses[i] != 0;
     sys_cap_delete(frames[i]);
+    found |= vm_unmap(addresses[i], FRAME_SIZE) != SYS_OK;
   }
-  return sys_vspace_unmap(CAP_SLOT_VSPACE, REUSE_VADDR,
-                          REUSE_FRAMES * FRAME_SIZE) != SYS_OK ||
-         found;
+  return found;
 }
 
 static int test_device_accesses(void) {
@@ -242,10 +241,10 @@ static int test_device_accesses(void) {
   uint32_t read_only;
   uint64_t device_addr;
   uint64_t read_only_addr;
+  void* buffer;
   if (create_context(&context) != SYS_OK ||
       sys_frame_alloc(2, CAP_SLOT_ANY, &frame) != SYS_OK ||
-      sys_vspace_map(CAP_SLOT_VSPACE, frame, BUFFER_VADDR, 0, MAP_TO_END,
-                     PROT_READ | PROT_WRITE) != SYS_OK ||
+      vm_map(frame, 0, MAP_TO_END, PROT_READ | PROT_WRITE, &buffer) != SYS_OK ||
       sys_dma_map(context, frame, 0, MAP_TO_END, PROT_READ | PROT_WRITE,
                   CAP_SLOT_ANY, &mapping) != SYS_OK ||
       sys_dma_mapping_info(mapping, &device_addr) != SYS_OK ||
@@ -255,7 +254,7 @@ static int test_device_accesses(void) {
     return 14;
   }
   // The second page is reached, and the device cannot go beyond it.
-  volatile uint32_t* word = (volatile uint32_t*)(BUFFER_VADDR + FRAME_SIZE);
+  volatile uint32_t* word = (volatile uint32_t*)((uint8_t*)buffer + FRAME_SIZE);
   if (device_write(read_only_addr + FRAME_SIZE) != RESULT_WRITE_FAILED ||
       *word != 0) {
     return 15;
@@ -287,9 +286,8 @@ static int test_device_accesses(void) {
   // process can.
   reuse_addr = device_addr;
   if (sys_cap_delete(frame) != SYS_OK ||
-      sys_vspace_unmap(CAP_SLOT_VSPACE, BUFFER_VADDR, 2 * FRAME_SIZE) !=
-          SYS_OK ||
-      reused() || device_write(device_addr) == RESULT_WRITE_FAILED) {
+      vm_unmap(buffer, 2 * FRAME_SIZE) != SYS_OK || reused() ||
+      device_write(device_addr) == RESULT_WRITE_FAILED) {
     return 18;
   }
   // The device loses access with the mapping, and then with the context.

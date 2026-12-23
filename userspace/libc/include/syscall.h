@@ -239,10 +239,14 @@ static inline int sys_vspace_destroy(uint32_t vspace_slot) {
 
 static inline int sys_vspace_map(uint32_t vspace_slot, uint32_t frame_slot,
                                  uintptr_t vaddr, size_t offset, size_t size,
-                                 uint32_t access) {
-  return (int)_syscall6(SYSCALL_VSPACE_MAP, (long)vspace_slot, (long)frame_slot,
-                        (long)vaddr, (long)offset, (long)size, (long)access,
-                        NULL);
+                                 uint32_t access, uintptr_t* mapped) {
+  long r1 = 0;
+  long res = _syscall6(SYSCALL_VSPACE_MAP, (long)vspace_slot, (long)frame_slot,
+                       (long)vaddr, (long)offset, (long)size, (long)access, &r1);
+  if (res == SYS_OK && mapped != NULL) {
+    *mapped = (uintptr_t)r1;
+  }
+  return (int)res;
 }
 
 static inline int sys_vspace_unmap(uint32_t vspace_slot, uintptr_t vaddr,

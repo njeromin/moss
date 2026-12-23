@@ -2,12 +2,8 @@
 
 #include <io.h>
 #include <syscall.h>
+#include <vm.h>
 #include <pci/driver.h>
-
-#define CONFIG_VADDR 0x10000000ULL
-// Register structures are mapped one after another from here.
-#define REGISTERS_VADDR 0x20000000ULL
-#define REGISTERS_SIZE 0x10000000ULL
 
 // PCI configuration space, read 32 bits at a time.
 #define PCI_STATUS 0x04
@@ -32,15 +28,15 @@
 
 #define RESET_ATTEMPTS 100000
 
+static volatile uint8_t* config_space;
+
 static uint32_t pci_read(unsigned offset) {
-  return *(volatile uint32_t*)(CONFIG_VADDR + offset);
+  return *(volatile uint32_t*)(config_space + offset);
 }
 
-// Map a register structure of at least min_size bytes. *next is the free address
-// to use.
+// Map a register structure of at least min_size bytes.
 static int map_structure(uint32_t bar, uint32_t offset, uint32_t size,
-                         size_t min_size, uintptr_t* next,
-                         volatile uint8_t** out) {
+                         size_t min_size, volatile uint8_t** out) {
   size_t bar_size;
   if (bar >= PCI_BAR_COUNT || size < min_size) {
     return SYS_ERR_INVALID_ARG;
@@ -56,21 +52,17 @@ static int map_structure(uint32_t bar, uint32_t offset, uint32_t size,
   size_t start = offset & ~(size_t)(FRAME_SIZE - 1);
   size_t end =
       ((size_t)offset + size + FRAME_SIZE - 1) & ~(size_t)(FRAME_SIZE - 1);
-  if (end - start > REGISTERS_VADDR + REGISTERS_SIZE - *next) {
-    return SYS_ERR_NO_MEM;
-  }
-  err = sys_vspace_map(CAP_SLOT_VSPACE, PCI_DRIVER_SLOT_BAR0 + bar, *next,
-                       start, end - start, PROT_READ | PROT_WRITE);
+  void* address;
+  err = vm_map(PCI_DRIVER_SLOT_BAR0 + bar, start, end - start,
+               PROT_READ | PROT_WRITE, &address);
   if (err != SYS_OK) {
     return err;
   }
-  *out = (volatile uint8_t*)(*next + (offset - start));
-  *next += end - start;
+  *out = (volatile uint8_t*)address + (offset - start);
   return SYS_OK;
 }
 
-static int map_capability(struct virtio_device* device, unsigned at,
-                          uintptr_t* next) {
+static int map_capability(struct virtio_device* device, unsigned at) {
   uint32_t bar = pci_read(at + 4) & 0xff;
   uint32_t offset = pci_read(at + 8);
   uint32_t size = pci_read(at + 12);
@@ -82,8 +74,8 @@ static int map_capability(struct virtio_device* device, unsigned at,
       if (device->common != NULL) {
         return SYS_OK;
       }
-      err = map_structure(bar, offset, size, sizeof(*device->common), next,
-                          &registers);
+      err =
+          map_structure(bar, offset, size, sizeof(*device->common), &registers);
       if (err == SYS_OK) {
         device->common = (volatile struct virtio_common_config*)registers;
       }
@@ -94,31 +86,31 @@ static int map_capability(struct virtio_device* device, unsigned at,
       }
       device->notify_size = size;
       device->notify_multiplier = pci_read(at + 16);
-      return map_structure(bar, offset, size, sizeof(uint16_t), next,
+      return map_structure(bar, offset, size, sizeof(uint16_t),
                            &device->notify);
     case CAP_ISR:
       return device->isr != NULL
                  ? SYS_OK
-                 : map_structure(bar, offset, size, 1, next, &device->isr);
+                 : map_structure(bar, offset, size, 1, &device->isr);
     case CAP_DEVICE:
       if (device->config != NULL) {
         return SYS_OK;
       }
       device->config_size = size;
-      return map_structure(bar, offset, size, 1, next, &device->config);
+      return map_structure(bar, offset, size, 1, &device->config);
     default:
       return SYS_OK;
   }
 }
 
 int virtio_open(struct virtio_device* device) {
-  int err = sys_vspace_map(CAP_SLOT_VSPACE, PCI_DRIVER_SLOT_CONFIG,
-                           CONFIG_VADDR, 0, FRAME_SIZE, PROT_READ);
+  void* address;
+  int err = vm_map(PCI_DRIVER_SLOT_CONFIG, 0, FRAME_SIZE, PROT_READ, &address);
   if (err != SYS_OK) {
     return err;
   }
   *device = (struct virtio_device){0};
-  uintptr_t next = REGISTERS_VADDR;
+  config_space = address;
   unsigned at = (pci_read(PCI_STATUS) & PCI_STATUS_CAPABILITIES)
                     ? pci_read(PCI_CAPABILITIES) & 0xfc
                     : 0;
@@ -127,7 +119,7 @@ int virtio_open(struct virtio_device* device) {
        ++i) {
     uint32_t header = pci_read(at);
     if ((header & 0xff) == PCI_CAPABILITY_VENDOR) {
-      err = map_capability(device, at, &next);
+      err = map_capability(device, at);
       if (err != SYS_OK) {
         return err;
       }

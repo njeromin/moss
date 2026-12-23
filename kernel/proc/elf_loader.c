@@ -140,8 +140,8 @@ int elf_load_bootstrap(struct process* proc, const void* elf_data,
 
     // The mapping keeps the memory from here on.
     const struct frame_view view = {.frame = frame, .size = seg_size};
-    int map_result =
-        user_space_map_frame(&proc->memory_space, seg_start, view, page_flags);
+    int map_result = user_space_map_frame(&proc->memory_space, seg_start, view,
+                                          page_flags, NULL);
     frame_release(frame);
     if (map_result != 0) {
       console_log(_CONSOLE_LOG_SUBJECT, "Failed to map segment at 0x%zx.\n",

@@ -13,11 +13,8 @@ struct program {
 
 // These return a syscall error code.
 
-// Load a static ELF executable into a new process. Segments are filled in at
-// scratch, a page-aligned address in the caller which must have enough free
-// space after it for the largest one. Nothing stays mapped there.
-int program_load(const void* elf, size_t elf_size, uintptr_t scratch,
-                 struct program* out);
+// Load a static ELF executable into a new process.
+int program_load(const void* elf, size_t elf_size, struct program* out);
 
 // Copy a capability into a slot of the program, with the same rights.
 int program_grant(const struct program* program, uint32_t slot,

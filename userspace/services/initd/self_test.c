@@ -1,12 +1,30 @@
 #include "self_test.h"
 
 #include <syscall.h>
+#include <vm.h>
 
 static volatile int child_executed = 0;
 
 static void child_entry(uintptr_t arg) {
   child_executed = (int)arg;
   sys_exit(0);
+}
+
+// Find free addresses by mapping something there for a moment.
+static int find_free(size_t frames, uintptr_t* address) {
+  uint32_t frame;
+  int err = sys_frame_alloc(frames, CAP_SLOT_ANY, &frame);
+  if (err != SYS_OK) {
+    return err;
+  }
+  void* mapped;
+  err = vm_map(frame, 0, MAP_TO_END, PROT_READ, &mapped);
+  sys_cap_delete(frame);
+  if (err != SYS_OK) {
+    return err;
+  }
+  *address = (uintptr_t)mapped;
+  return vm_unmap(mapped, frames * FRAME_SIZE);
 }
 
 int self_test(void) {
@@ -17,10 +35,13 @@ int self_test(void) {
     return 1;
   }
 
-  // Test 2: Map frame into self VSpace at 0x20000
-  uintptr_t test_vaddr = 0x10000000ULL;
+  // Test 2: Map frame into self VSpace
+  uintptr_t test_vaddr;
+  if (find_free(2, &test_vaddr) != SYS_OK) {
+    return 2;
+  }
   err = sys_vspace_map(CAP_SLOT_VSPACE, frame_slot, test_vaddr, 0, MAP_TO_END,
-                       PROT_USER | PROT_READ | PROT_WRITE);
+                       PROT_USER | PROT_READ | PROT_WRITE, NULL);
   if (err != SYS_OK) {
     return 2;
   }
@@ -133,9 +154,9 @@ int self_test(void) {
   }
 
   // Map the received transferred frame
-  uintptr_t transferred_vaddr = 0x10010000ULL;
+  uintptr_t transferred_vaddr = test_vaddr + FRAME_SIZE;
   err = sys_vspace_map(CAP_SLOT_VSPACE, recv_caps[0], transferred_vaddr, 0,
-                       MAP_TO_END, PROT_USER | PROT_READ | PROT_WRITE);
+                       MAP_TO_END, PROT_USER | PROT_READ | PROT_WRITE, NULL);
   if (err != SYS_OK) {
     return 19;
   }
@@ -172,9 +193,11 @@ int self_test(void) {
 
   // Test 16: Memory ranges cannot be executed or written without rights
   if (sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_INITRAMFS, test_vaddr, 0,
-                     MAP_TO_END, PROT_READ | PROT_EXEC) != SYS_ERR_RIGHTS ||
+                     MAP_TO_END, PROT_READ | PROT_EXEC,
+                     NULL) != SYS_ERR_RIGHTS ||
       sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_INITRAMFS, test_vaddr, 0,
-                     MAP_TO_END, PROT_READ | PROT_WRITE) != SYS_ERR_RIGHTS) {
+                     MAP_TO_END, PROT_READ | PROT_WRITE,
+                     NULL) != SYS_ERR_RIGHTS) {
     return 23;
   }
 
@@ -222,14 +245,14 @@ int self_test(void) {
       return 26;
     }
     // Mapping a slice reaches the same registers as mapping the whole range.
-    const uintptr_t whole_vaddr = 0x40000000ULL;
+    void* whole;
     if (sys_vspace_map(CAP_SLOT_VSPACE, outer, test_vaddr, 0, MAP_TO_END,
-                       PROT_READ) != SYS_OK ||
-        sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_PCI_CONFIG, whole_vaddr, 0,
-                       MAP_TO_END, PROT_READ) != SYS_OK ||
+                       PROT_READ, NULL) != SYS_OK ||
+        vm_map(CAP_SLOT_PCI_CONFIG, 0, MAP_TO_END, PROT_READ, &whole) !=
+            SYS_OK ||
         *(const volatile uint32_t*)test_vaddr !=
-            *(const volatile uint32_t*)(whole_vaddr + device_1) ||
-        sys_vspace_unmap(CAP_SLOT_VSPACE, whole_vaddr, config_size) != SYS_OK ||
+            *(const volatile uint32_t*)((const uint8_t*)whole + device_1) ||
+        vm_unmap(whole, config_size) != SYS_OK ||
         sys_vspace_unmap(CAP_SLOT_VSPACE, test_vaddr, 2 * FRAME_SIZE) !=
             SYS_OK) {
       return 28;

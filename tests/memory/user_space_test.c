@@ -3,8 +3,8 @@
  cc -std=c11 -Wall -Wextra -Werror -Itests/dma/include -Itests/dma \
  -Ikernel/include -Icommon/include tests/memory/user_space_test.c \
  kernel/memory/user_space.c kernel/memory/frame.c kernel/memory/pmm.c \
- kernel/memory/kmem_cache.c common/memory.c -o /tmp/user_space_test \
- && /tmp/user_space_test
+ kernel/memory/kmem_cache.c common/memory.c common/rbtree.c \
+ -o /tmp/user_space_test && /tmp/user_space_test
  */
 #include <assert.h>
 #include <stdio.h>
@@ -22,6 +22,8 @@
 static uintptr_t table[PAGES];
 // Fail after mapping this many more pages; negative disables it.
 static int map_budget = -1;
+// For tests which only check addresses.
+static bool ignore_table;
 
 enum vmm_status vmm_create_space(struct vmm_space* space) {
   space->root_phys = 1;
@@ -38,6 +40,9 @@ enum vmm_status vmm_map(struct vmm_space* space, uintptr_t virt, uintptr_t phys,
                         size_t size, uint8_t flags) {
   (void)space;
   (void)flags;
+  if (ignore_table) {
+    return VMM_OK;
+  }
   for (size_t done = 0; done < size; done += PAGE) {
     size_t page = (virt + done - VADDR) / PAGE;
     if (map_budget == 0) {
@@ -53,6 +58,9 @@ enum vmm_status vmm_map(struct vmm_space* space, uintptr_t virt, uintptr_t phys,
 enum vmm_status vmm_unmap(struct vmm_space* space, uintptr_t virt,
                           size_t size) {
   (void)space;
+  if (ignore_table) {
+    return VMM_OK;
+  }
   for (size_t done = 0; done < size; done += PAGE) {
     size_t page = (virt + done - VADDR) / PAGE;
     if (table[page] == 0) {
@@ -161,11 +169,12 @@ static void test_mapping_failure(struct user_space* space) {
   struct frame_object* frame = frame_create(3);
   uintptr_t phys = page_phys(frame, 0);
   map_budget = 2;
-  assert(user_space_map_frame(space, VADDR, whole(frame), 0) == SYS_ERR_NO_MEM);
+  assert(user_space_map_frame(space, VADDR, whole(frame), 0, NULL) ==
+         SYS_ERR_NO_MEM);
   map_budget = -1;
   assert(table[0] == 0 && table[1] == 0 && frame->references == 1);
   // Ranges are not freed when they are unmapped.
-  assert(user_space_map_range(space, VADDR, phys, PAGE, 0) == SYS_OK);
+  assert(user_space_map_range(space, VADDR, phys, PAGE, 0, NULL) == SYS_OK);
   assert(user_space_unmap(space, VADDR, PAGE) == SYS_OK && !is_free(phys));
   frame_release(frame);
   assert(is_free(phys));
@@ -212,7 +221,8 @@ static void test_random(void) {
       }
       struct frame_view view = {
           .frame = frames[i], .offset = offset * PAGE, .size = count * PAGE};
-      int result = user_space_map_frame(&space, VADDR + page * PAGE, view, 0);
+      int result =
+          user_space_map_frame(&space, VADDR + page * PAGE, view, 0, NULL);
       assert(result == (clear ? SYS_OK : SYS_ERR_ALREADY_MAPPED));
       if (clear) {
         for (size_t p = 0; p < count; ++p) {
@@ -266,11 +276,122 @@ static void test_random(void) {
   }
 }
 
+#define AREA_START 0x1000000000UL
+#define AREA_END 0x2000000000UL
+#define LARGE (2UL << 20)
+#define MODEL_SIZE 250
+
+struct model_mapping {
+  uintptr_t start;
+  size_t size;
+};
+
+static struct model_mapping model[MODEL_SIZE];
+static size_t model_count;
+
+static void model_insert(uintptr_t start, size_t size) {
+  size_t i = model_count++;
+  for (; i != 0 && model[i - 1].start > start; --i) {
+    model[i] = model[i - 1];
+  }
+  model[i] = (struct model_mapping){start, size};
+}
+
+static bool model_overlaps(uintptr_t start, size_t size) {
+  for (size_t i = 0; i < model_count; ++i) {
+    if (model[i].start < start + size &&
+        start < model[i].start + model[i].size) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The address which a simple search picks, or zero.
+static uintptr_t model_pick(size_t size) {
+  size_t alignment = size >= LARGE ? LARGE : PAGE;
+  uintptr_t start = AREA_START;
+  for (size_t i = 0; i <= model_count; ++i) {
+    uintptr_t end = i < model_count && model[i].start < AREA_END
+                        ? model[i].start
+                        : AREA_END;
+    if (end > start && end - start >= size + alignment) {
+      return (start + alignment - 1) & ~(alignment - 1);
+    }
+    if (i < model_count && model[i].start + model[i].size + PAGE > start) {
+      start = model[i].start + model[i].size + PAGE;
+    }
+  }
+  return 0;
+}
+
+static size_t random_size(void) {
+  size_t size = (1 + (size_t)rand() % 12) * PAGE;
+  int kind = rand() % 20;
+  if (kind == 0) {
+    return size + ((size_t)rand() % 12 << 30);
+  }
+  return kind < 4 ? size + LARGE : size;
+}
+
+// Mix picked addresses with chosen ones, in and around the area.
+static void test_picking(void) {
+  static const uintptr_t centres[] = {AREA_START, AREA_START + LARGE, AREA_END,
+                                      AREA_START + (20UL << 30)};
+  struct user_space space;
+  assert(user_space_create(&space) == VMM_OK);
+  ignore_table = true;
+  uintptr_t mapped;
+  assert(user_space_map_range(&space, VADDR_ANY, 0, AREA_END - AREA_START, 0,
+                              &mapped) == SYS_ERR_NO_MEM);
+  assert(user_space_map_range(&space, VADDR_ANY, 0, (size_t)0 - PAGE, 0,
+                              &mapped) == SYS_ERR_NO_MEM);
+  // Something mapped above the area does not extend it.
+  uintptr_t above = AREA_END + (8UL << 30);
+  assert(user_space_map_range(&space, above, 0, PAGE, 0, NULL) == SYS_OK);
+  assert(user_space_map_range(&space, VADDR_ANY, 0, AREA_END - AREA_START, 0,
+                              &mapped) == SYS_ERR_NO_MEM);
+  assert(user_space_unmap(&space, above, PAGE) == SYS_OK);
+  size_t full = 0;
+  for (int round = 0; round < 200000; ++round) {
+    // Alternate between mostly growing and mostly shrinking.
+    bool grow = round / 1000 % 2 == 0;
+    size_t size = random_size();
+    if (model_count < MODEL_SIZE && rand() % 5 < (grow ? 4 : 1)) {
+      uintptr_t start = VADDR_ANY;
+      uintptr_t expected = model_pick(size);
+      int error = expected != 0 ? SYS_OK : SYS_ERR_NO_MEM;
+      if (rand() % 4 == 0) {
+        start = centres[rand() % 4] + (uintptr_t)(rand() % 100) * PAGE;
+        start -= 50 * PAGE;
+        expected = start;
+        error = model_overlaps(start, size) ? SYS_ERR_ALREADY_MAPPED : SYS_OK;
+      }
+      assert(user_space_map_range(&space, start, 0, size, 0, &mapped) == error);
+      full += error == SYS_ERR_NO_MEM;
+      if (error == SYS_OK) {
+        assert(mapped == expected && !model_overlaps(mapped, size));
+        model_insert(mapped, size);
+      }
+    } else if (model_count != 0) {
+      size_t i = (size_t)rand() % model_count;
+      assert(user_space_unmap(&space, model[i].start, model[i].size) == SYS_OK);
+      --model_count;
+      memmove(&model[i], &model[i + 1], (model_count - i) * sizeof(model[0]));
+    }
+  }
+  // The area did fill up at times.
+  assert(full > 100);
+  user_space_destroy(&space);
+  ignore_table = false;
+}
+
 int main(void) {
   assert(pmm_init() == PMM_OK);
   assert(init_frames() == 0 && init_user_spaces() == 0);
   assert(frame_create(0) == NULL && frame_create(SIZE_MAX) == NULL);
   srand(1);
+  test_picking();
   // Let the caches take what they need, to count the rest.
   test_random();
   for (int scattered = 0; scattered < 2; ++scattered) {

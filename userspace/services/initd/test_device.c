@@ -1,9 +1,8 @@
 #include "test_device.h"
 
 #include <syscall.h>
+#include <vm.h>
 
-#define CONFIG_VADDR 0x11020000ULL
-#define REGS_VADDR 0x11030000ULL
 #define DEVICE_SHIFT 15
 
 // PCI configuration registers, as word indices.
@@ -14,18 +13,19 @@
 bool test_device_open(unsigned device, uint32_t expected_id, uint32_t command,
                       struct test_device* out, bool* found) {
   size_t bar;
+  void* config;
+  void* regs;
   *found = false;
   if (sys_memory_range_slice(CAP_SLOT_PCI_CONFIG,
                              (size_t)device << DEVICE_SHIFT, FRAME_SIZE,
                              CAP_SLOT_ANY, &out->config_slot) != SYS_OK ||
-      sys_vspace_map(CAP_SLOT_VSPACE, out->config_slot, CONFIG_VADDR, 0,
-                     MAP_TO_END, PROT_READ | PROT_WRITE) != SYS_OK) {
+      vm_map(out->config_slot, 0, MAP_TO_END, PROT_READ | PROT_WRITE,
+             &config) != SYS_OK) {
     return false;
   }
-  out->config = (volatile uint32_t*)CONFIG_VADDR;
-  out->regs = (volatile uint32_t*)REGS_VADDR;
+  out->config = config;
   if (out->config[PCI_IDENTITY] != expected_id) {
-    sys_vspace_unmap(CAP_SLOT_VSPACE, CONFIG_VADDR, FRAME_SIZE);
+    vm_unmap(config, FRAME_SIZE);
     sys_cap_delete(out->config_slot);
     return true;
   }
@@ -33,10 +33,11 @@ bool test_device_open(unsigned device, uint32_t expected_id, uint32_t command,
                             &bar) != SYS_OK ||
       sys_memory_range_slice(CAP_SLOT_PCI_MEMORY, 0, FRAME_SIZE, CAP_SLOT_ANY,
                              &out->regs_slot) != SYS_OK ||
-      sys_vspace_map(CAP_SLOT_VSPACE, out->regs_slot, REGS_VADDR, 0, MAP_TO_END,
-                     PROT_READ | PROT_WRITE) != SYS_OK) {
+      vm_map(out->regs_slot, 0, MAP_TO_END, PROT_READ | PROT_WRITE, &regs) !=
+          SYS_OK) {
     return false;
   }
+  out->regs = regs;
   out->config[PCI_BAR0] = (uint32_t)bar;
   out->config[PCI_COMMAND] = command;
   __sync_synchronize();
@@ -47,8 +48,8 @@ bool test_device_open(unsigned device, uint32_t expected_id, uint32_t command,
 void test_device_close(const struct test_device* device) {
   device->config[PCI_COMMAND] = 0;
   device->config[PCI_BAR0] = 0;
-  sys_vspace_unmap(CAP_SLOT_VSPACE, REGS_VADDR, FRAME_SIZE);
+  vm_unmap(device->regs, FRAME_SIZE);
   sys_cap_delete(device->regs_slot);
-  sys_vspace_unmap(CAP_SLOT_VSPACE, CONFIG_VADDR, FRAME_SIZE);
+  vm_unmap(device->config, FRAME_SIZE);
   sys_cap_delete(device->config_slot);
 }

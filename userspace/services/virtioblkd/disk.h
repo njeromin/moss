@@ -24,7 +24,12 @@ int disk_open(void);
 // Stop the device, so that it does not access memory any more.
 void disk_close(void);
 
+// The size in 512-byte sectors, which only includes whole blocks.
 uint64_t disk_sectors(void);
+// Requests must be aligned to this many bytes.
+uint32_t disk_block_size(void);
+// Largest request in bytes, a multiple of the block size.
+uint32_t disk_max_transfer(void);
 bool disk_read_only(void);
 // Whether finished writes need a flush to be safe. If not, there must be none.
 bool disk_caches_writes(void);
@@ -33,7 +38,8 @@ bool disk_caches_writes(void);
 bool disk_ready(void);
 // Start a request and return its number, which is below DISK_MAX_REQUESTS and
 // not in use by another. address is that of the data as seen by the device; a
-// flush has none. The caller checks that the sectors exist
+// flush has none. The caller checks that the request is
+// aligned, that it is not too large, that the sectors exist
 // and that the device has not broken down.
 unsigned disk_start(enum disk_operation operation, uint64_t sector,
                     uint64_t address, uint32_t length);

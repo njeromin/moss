@@ -8,8 +8,8 @@
 // replies come in the order in which they finish. Requests which have not been
 // answered may be carried out in any order.
 
+// Unit of positions and disk sizes, whatever the disk's own block size is.
 #define BLK_SECTOR_SIZE 512
-#define BLK_MAX_TRANSFER (1024 * 1024)
 
 enum blk_operation {
   BLK_OP_INFO = 1,
@@ -41,9 +41,11 @@ struct blk_request {
   uint64_t id;  // Chosen by the client and returned in the reply.
   uint32_t operation;
   uint32_t buffer;
+  // Transfers cover whole blocks of the disk, so both the position and the
+  // length must be multiples of its block size.
   uint64_t sector;
   uint64_t offset;  // Within the buffer, in bytes.
-  uint32_t length;  // In bytes, a multiple of the sector size.
+  uint32_t length;  // In bytes, up to the disk's max_transfer.
   uint32_t reserved;
 };
 
@@ -52,11 +54,14 @@ struct blk_request {
 struct blk_reply {
   uint64_t id;
   int32_t status;
-  uint32_t buffer;   // For BLK_OP_ATTACH.
-  uint64_t sectors;  // For BLK_OP_INFO.
-  uint32_t flags;    // For BLK_OP_INFO.
+  uint32_t buffer;  // For BLK_OP_ATTACH.
+  // The rest is for BLK_OP_INFO.
+  uint64_t sectors;
+  uint32_t flags;
+  uint32_t block_size;    // In bytes, a multiple of the sector size.
+  uint32_t max_transfer;  // In bytes, a multiple of the block size.
   uint32_t reserved;
 };
 
 _Static_assert(sizeof(struct blk_request) == 40, "no padding");
-_Static_assert(sizeof(struct blk_reply) == 32, "no padding");
+_Static_assert(sizeof(struct blk_reply) == 40, "no padding");

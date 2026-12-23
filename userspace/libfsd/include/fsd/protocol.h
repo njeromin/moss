@@ -5,10 +5,11 @@
 #include <stdint.h>
 
 #define FSD_PROTOCOL_VERSION 1
-#define FSD_MAX_PATH_LEN 256
-#define FSD_MAX_NAME_LEN 64
+// These include the terminating null byte.
+#define FSD_MAX_PATH_LEN 1024
+#define FSD_MAX_NAME_LEN 256
 #define FSD_MAX_PAYLOAD_LEN 3584
-#define FSD_MAX_DIRENTS_PER_RESP 16
+#define FSD_MAX_DIRENTS_PER_RESP 13
 
 // Protocol opcodes
 enum fsd_opcode {
@@ -27,6 +28,9 @@ enum fsd_opcode {
 enum fsd_node_type {
   FSD_NODE_FILE = 1,
   FSD_NODE_DIR = 2,
+  // These are listed in directories, but cannot be opened.
+  FSD_NODE_SYMLINK = 3,
+  FSD_NODE_OTHER = 4,
 };
 
 // Open and create flags
@@ -52,6 +56,8 @@ enum fsd_status {
   FSD_ERR_NOT_SUPPORTED = -9,
   FSD_ERR_NAME_TOO_LONG = -10,
   FSD_ERR_NO_CONNECTION = -11,
+  FSD_ERR_READ_ONLY = -12,
+  FSD_ERR_CORRUPT = -13,
 };
 
 // Common message framing header
@@ -84,6 +90,9 @@ struct fsd_dirent {
 // FSD_OP_OPEN
 // Note: When issuing FSD_OP_OPEN, the client passes the new channel endpoint
 // in transferred capability slot 0.
+// The path is relative to the directory of the channel, even if it starts with a
+// slash. It cannot contain "..", so a channel only gives access to what is below
+// its directory.
 struct fsd_open_req {
   uint32_t flags;
   uint32_t path_len;

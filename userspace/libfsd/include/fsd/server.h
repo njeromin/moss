@@ -5,12 +5,16 @@
 #include <stdint.h>
 #include <fsd/protocol.h>
 
-#define FSD_SERVER_MAX_CONNECTIONS 64
+// Leaves capability slots for the filesystem and for receiving messages.
+#define FSD_SERVER_MAX_CONNECTIONS 48
 
 // Backend filesystem operations interface to be implemented by filesystem drivers (e.g. ext2d, ramfsd)
+// Operations may be NULL. Without write, the filesystem is read-only.
 struct fsd_ops {
   // Look up a path component relative to parent_node.
-  // out_node: set to opaque handle representing the found node.
+  // out_node: set to opaque handle representing the found node. The server holds a
+  // reference to it until it calls release_node, as for nodes made by create.
+  // name is never empty, "." or "..".
   // out_is_dir: set to true if directory, false if regular file.
   int (*lookup)(void* fs_ctx, void* parent_node, const char* name,
                 void** out_node, bool* out_is_dir);
@@ -42,6 +46,9 @@ struct fsd_ops {
   // Truncate/resize a file node.
   int (*truncate)(void* fs_ctx, void* node, uint64_t size);
 
+  // Take another reference to a node.
+  void (*retain_node)(void* fs_ctx, void* node);
+
   // Release/dereference a node when a client connection closes.
   void (*release_node)(void* fs_ctx, void* node);
 };
@@ -52,6 +59,7 @@ struct fsd_connection {
   void* node;
   bool is_dir;
   bool active;
+  bool failed;  // A reply could not be sent, so close it.
 };
 
 // Filesystem daemon server context
@@ -60,6 +68,8 @@ struct fsd_server {
   void* fs_ctx;
   struct fsd_connection connections[FSD_SERVER_MAX_CONNECTIONS];
   size_t active_connections;
+  uint32_t wake;     // Notification with one bit for each connection.
+  uint64_t pending;  // Connections which may have messages.
   bool should_terminate;
 };
 
@@ -67,16 +77,16 @@ struct fsd_server {
 int fsd_server_init(struct fsd_server* server, const struct fsd_ops* ops,
                     void* fs_ctx, uint32_t root_channel_slot, void* root_node);
 
-// Register a new connection endpoint bound to a specific node
+// Register a new connection endpoint bound to a specific node. On success, the
+// server takes over the capability and one reference to the node.
 int fsd_server_add_connection(struct fsd_server* server, uint32_t channel_slot,
                               void* node, bool is_dir);
 
 // Close and release an active connection by its slot index
 void fsd_server_close_connection(struct fsd_server* server, size_t index);
 
-// Process pending events across active connections
-// If timeout_ns == 0, executes in non-blocking polling mode.
-// If timeout_ns > 0, waits for events.
+// Handle at most one message from each connection, sleeping for up to timeout_ns
+// if there are none.
 int fsd_server_step(struct fsd_server* server, uint64_t timeout_ns);
 
 // Run the server loop until all connections terminate or should_terminate is set

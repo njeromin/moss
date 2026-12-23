@@ -10,16 +10,12 @@
 #include <program/program.h>
 #include "blk_test.h"
 #include "dma_test.h"
+#include "filesystem.h"
 #include "ipc_test.h"
 #include "irq_test.h"
 #include "memory_test.h"
 #include "program_test.h"
 #include "self_test.h"
-
-// Free addresses in initd, well away from its own segments.
-#define DEVICE_TREE_VADDR 0x1f000000ULL
-#define INITRAMFS_VADDR 0x20000000ULL
-#define SCRATCH_VADDR 0x30000000ULL
 
 struct initramfs {
   const void* data;
@@ -66,7 +62,7 @@ static int grant_pcid(const struct program* pcid, const void* dtb,
 static int start_pcid(const struct cpio_file* file, const void* dtb,
                       uint32_t devices) {
   struct program pcid;
-  int err = program_load(file->data, file->size, SCRATCH_VADDR, &pcid);
+  int err = program_load(file->data, file->size, &pcid);
   if (err != SYS_OK) {
     return err;
   }
@@ -78,7 +74,7 @@ static int start_pcid(const struct cpio_file* file, const void* dtb,
   return program_start(&pcid);
 }
 
-static void use_disk(uint32_t channel) {
+static void use_disk(uint32_t channel, const struct cpio_file* ext2d) {
   struct blk_info info;
   int status = blk_get_info(channel, &info);
   if (status != BLK_OK) {
@@ -87,19 +83,24 @@ static void use_disk(uint32_t channel) {
     return;
   }
   log_line("initd: disk has %u sectors", (unsigned)info.sectors);
-  // Nothing uses disks yet, so leave the channel open.
   bool is_test_disk;
   int failed_step = blk_test(channel, &info, &is_test_disk);
   if (failed_step != 0) {
     log_line("initd: disk test failed at step %u", (unsigned)failed_step);
   } else if (is_test_disk) {
-    log_line("initd: %s disk test passed",
-             info.read_only ? "read-only" : "writable");
+    log_line("initd: %s disk test passed with %u-byte blocks",
+             info.read_only ? "read-only" : "writable", info.block_size);
   }
+  if (failed_step != 0 || is_test_disk) {
+    sys_cap_delete(channel);
+    return;
+  }
+  // Any disk may have a filesystem, which ext2d finds out.
+  filesystem_use(channel, ext2d);
 }
 
 // Take over the devices which pcid finds, until it has finished.
-static void use_devices(uint32_t devices) {
+static void use_devices(uint32_t devices, const struct cpio_file* ext2d) {
   for (;;) {
     sys_object_wait_one(devices, SIGNAL_READABLE | SIGNAL_PEER_CLOSED,
                         TIMEOUT_FOREVER, NULL);
@@ -113,7 +114,7 @@ static void use_devices(uint32_t devices) {
       break;
     }
     if (device.kind == PCI_DEVICE_BLOCK) {
-      use_disk(channel);
+      use_disk(channel, ext2d);
     } else {
       sys_cap_delete(channel);
     }
@@ -147,8 +148,7 @@ int main(void) {
 
   const void* dtb;
   size_t dtb_size;
-  int err = memory_range_map(CAP_SLOT_DEVICE_TREE, DEVICE_TREE_VADDR, &dtb,
-                             &dtb_size);
+  int err = memory_range_map(CAP_SLOT_DEVICE_TREE, &dtb, &dtb_size);
   if (err != SYS_OK) {
     log_line("initd: cannot map device tree (error -%u)", (unsigned)-err);
     return 1;
@@ -160,8 +160,7 @@ int main(void) {
   }
 
   struct initramfs initramfs;
-  err = memory_range_map(CAP_SLOT_INITRAMFS, INITRAMFS_VADDR, &initramfs.data,
-                         &initramfs.size);
+  err = memory_range_map(CAP_SLOT_INITRAMFS, &initramfs.data, &initramfs.size);
   if (err != SYS_OK) {
     log_line("initd: cannot map initramfs (error -%u)", (unsigned)-err);
     return 1;
@@ -172,7 +171,12 @@ int main(void) {
     log_line("initd: cannot find pcid");
     return 1;
   }
-  failed_step = program_test(pcid.data, pcid.size, SCRATCH_VADDR);
+  struct cpio_file ext2d;
+  if (cpio_find(initramfs.data, initramfs.size, "ext2d", &ext2d) != 0) {
+    log_line("initd: cannot find ext2d");
+    return 1;
+  }
+  failed_step = program_test(pcid.data, pcid.size);
   if (failed_step != 0) {
     log_line("initd: program test failed at step %u", (unsigned)failed_step);
     return failed_step;
@@ -195,7 +199,7 @@ int main(void) {
       log_line("initd: cannot start pcid (error -%u)", (unsigned)-err);
       return 1;
     }
-    use_devices(devices);
+    use_devices(devices, &ext2d);
   }
   return 0;
 }

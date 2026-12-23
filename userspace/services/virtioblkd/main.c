@@ -133,8 +133,11 @@ static void start(const struct blk_request* request, struct buffer* buffer,
 static int transfer(const struct blk_request* request, bool write) {
   struct buffer* buffer = find_buffer(request->buffer);
   uint32_t length = request->length;
-  if (buffer == NULL || length == 0 || length > BLK_MAX_TRANSFER ||
-      length % BLK_SECTOR_SIZE != 0 || request->offset > buffer->size ||
+  uint32_t block_size = disk_block_size();
+  if (buffer == NULL || length == 0 || length > disk_max_transfer() ||
+      length % block_size != 0 ||
+      request->sector % (block_size / BLK_SECTOR_SIZE) != 0 ||
+      request->offset > buffer->size ||
       length > buffer->size - request->offset ||
       request->sector > disk_sectors() ||
       length / BLK_SECTOR_SIZE > disk_sectors() - request->sector ||
@@ -164,6 +167,8 @@ static void handle(const struct blk_request* request, uint32_t frame) {
       reply.status = BLK_OK;
       reply.sectors = disk_sectors();
       reply.flags = disk_read_only() ? BLK_INFO_READ_ONLY : 0;
+      reply.block_size = disk_block_size();
+      reply.max_transfer = disk_max_transfer();
       break;
     case BLK_OP_ATTACH:
       reply.status = attach(frame, &reply.buffer);
@@ -287,7 +292,7 @@ int main(void) {
     err = serve(wake);
     disk_close();
   } else if (err == SYS_ERR_UNSUPPORTED) {
-    log_line("virtioblkd: disk is too old, or would bypass the IOMMU");
+    log_line("virtioblkd: disk is not supported, or would bypass the IOMMU");
   }
   if (err != SYS_OK) {
     log_line("virtioblkd: stopped (error -%u)", (unsigned)-err);

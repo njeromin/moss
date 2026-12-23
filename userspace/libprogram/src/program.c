@@ -2,11 +2,11 @@
 
 #include <string.h>
 #include <syscall.h>
+#include <vm.h>
 #include <common/elf.h>
 
 static int load_segment(const uint8_t* elf, size_t elf_size,
-                        const struct elf64_phdr* segment, uintptr_t scratch,
-                        uint32_t vspace) {
+                        const struct elf64_phdr* segment, uint32_t vspace) {
   // Only guard the arithmetic here; the kernel checks the addresses themselves.
   if (segment->p_vaddr > UINTPTR_MAX - FRAME_SIZE ||
       segment->p_memsz > UINTPTR_MAX - FRAME_SIZE - segment->p_vaddr ||
@@ -24,25 +24,26 @@ static int load_segment(const uint8_t* elf, size_t elf_size,
     return err;
   }
   // New frames are zeroed, which covers .bss.
-  err = sys_vspace_map(CAP_SLOT_VSPACE, frame, scratch, 0, MAP_TO_END,
-                       PROT_READ | PROT_WRITE);
+  void* contents;
+  err = vm_map(frame, 0, MAP_TO_END, PROT_READ | PROT_WRITE, &contents);
   if (err == SYS_OK) {
-    memcpy((uint8_t*)scratch + offset, elf + segment->p_offset,
+    memcpy((uint8_t*)contents + offset, elf + segment->p_offset,
            segment->p_filesz);
-    err = sys_vspace_unmap(CAP_SLOT_VSPACE, scratch, pages * FRAME_SIZE);
+    err = vm_unmap(contents, pages * FRAME_SIZE);
   }
   if (err == SYS_OK) {
     uint32_t permissions = ((segment->p_flags & PF_R) ? PROT_READ : 0) |
                            ((segment->p_flags & PF_W) ? PROT_WRITE : 0) |
                            ((segment->p_flags & PF_X) ? PROT_EXEC : 0);
-    err = sys_vspace_map(vspace, frame, start, 0, MAP_TO_END, permissions);
+    err =
+        sys_vspace_map(vspace, frame, start, 0, MAP_TO_END, permissions, NULL);
   }
   // On success, being mapped into the program keeps the memory allocated.
   sys_cap_delete(frame);
   return err;
 }
 
-static int load_segments(const uint8_t* elf, size_t elf_size, uintptr_t scratch,
+static int load_segments(const uint8_t* elf, size_t elf_size,
                          struct program* program) {
   // Archive members are only aligned to four bytes, so copy the headers.
   struct elf64_ehdr header;
@@ -69,7 +70,7 @@ static int load_segments(const uint8_t* elf, size_t elf_size, uintptr_t scratch,
     if (segment.p_type != PT_LOAD || segment.p_memsz == 0) {
       continue;
     }
-    int err = load_segment(elf, elf_size, &segment, scratch, program->vspace);
+    int err = load_segment(elf, elf_size, &segment, program->vspace);
     if (err != SYS_OK) {
       return err;
     }
@@ -78,8 +79,7 @@ static int load_segments(const uint8_t* elf, size_t elf_size, uintptr_t scratch,
   return SYS_OK;
 }
 
-int program_load(const void* elf, size_t elf_size, uintptr_t scratch,
-                 struct program* out) {
+int program_load(const void* elf, size_t elf_size, struct program* out) {
   int err = sys_vspace_create(CAP_SLOT_ANY, &out->vspace);
   if (err != SYS_OK) {
     return err;
@@ -89,7 +89,7 @@ int program_load(const void* elf, size_t elf_size, uintptr_t scratch,
     sys_vspace_destroy(out->vspace);
     return err;
   }
-  err = load_segments(elf, elf_size, scratch, out);
+  err = load_segments(elf, elf_size, out);
   if (err == SYS_OK) {
     err = program_grant(out, out->vspace, CAP_SLOT_VSPACE);
   }

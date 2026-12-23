@@ -3,11 +3,19 @@
 #include <io.h>
 #include <stddef.h>
 #include <syscall.h>
+#include <vm.h>
 #include <pci/driver.h>
 #include "virtio_pci.h"
 
+#define FEATURE_SIZE_MAX (1ULL << 1)
 #define FEATURE_READ_ONLY (1ULL << 5)
+#define FEATURE_BLOCK_SIZE (1ULL << 6)
 #define FEATURE_FLUSH (1ULL << 9)
+
+#define SECTOR_SIZE 512
+#define MAX_BLOCK_SIZE 65536
+// Keeps one request from holding up the others for long.
+#define MAX_TRANSFER (1024 * 1024)
 
 #define QUEUE 0
 // Each request has fixed descriptors for its header, data and status.
@@ -16,6 +24,15 @@
 
 #define DESCRIPTOR_NEXT 1
 #define DESCRIPTOR_DEVICE_WRITES 2
+
+// Device-specific registers. Fields after the first need a feature.
+struct block_config {
+  uint32_t capacity[2];
+  uint32_t size_max;
+  uint32_t segment_max;
+  uint32_t geometry;
+  uint32_t block_size;
+};
 
 struct descriptor {
   uint64_t address;
@@ -62,11 +79,8 @@ _Static_assert(sizeof(struct device_page) <= FRAME_SIZE, "one page");
 _Static_assert(DISK_MAX_REQUESTS* REQUEST_DESCRIPTORS <= MAX_QUEUE_SIZE,
                "every request has its own descriptors");
 
-#define QUEUE_VADDR 0x18000000ULL
-static volatile struct driver_page* const driver_page =
-    (volatile struct driver_page*)QUEUE_VADDR;
-static volatile struct device_page* const device_page =
-    (volatile struct device_page*)(QUEUE_VADDR + FRAME_SIZE);
+static volatile struct driver_page* driver_page;
+static volatile struct device_page* device_page;
 
 static struct virtio_device device;
 static volatile uint16_t* notify;
@@ -74,6 +88,8 @@ static uint64_t driver_address;
 static uint64_t device_address;
 static uint64_t features;
 static uint64_t sectors;
+static uint32_t block_size;
+static uint32_t max_transfer;
 static uint16_t queue_size;
 static uint16_t next_available;
 static uint16_t next_used;
@@ -83,15 +99,47 @@ static unsigned in_flight;
 static bool failed;
 
 static void read_capacity(void) {
-  volatile uint32_t* capacity = (volatile uint32_t*)device.config;
+  volatile struct block_config* config =
+      (volatile struct block_config*)device.config;
   uint8_t generation;
   // It may change between reading the halves.
   do {
     generation = device.common->config_generation;
     io_fence();
-    sectors = capacity[0] | ((uint64_t)capacity[1] << 32);
+    sectors = config->capacity[0] | ((uint64_t)config->capacity[1] << 32);
     io_fence();
   } while (generation != device.common->config_generation);
+  sectors -= sectors % (block_size / SECTOR_SIZE);
+}
+
+// Find out which requests the device accepts.
+static int read_limits(void) {
+  volatile struct block_config* config =
+      (volatile struct block_config*)device.config;
+  block_size = SECTOR_SIZE;
+  if (features & FEATURE_BLOCK_SIZE) {
+    if (device.config_size <
+        offsetof(struct block_config, block_size) + sizeof(uint32_t)) {
+      return SYS_ERR_UNSUPPORTED;
+    }
+    block_size = config->block_size;
+  }
+  max_transfer = MAX_TRANSFER;
+  if (features & FEATURE_SIZE_MAX) {
+    if (device.config_size <
+        offsetof(struct block_config, size_max) + sizeof(uint32_t)) {
+      return SYS_ERR_UNSUPPORTED;
+    }
+    // This limits a descriptor, and each request has one for its data.
+    uint32_t size_max = config->size_max;
+    max_transfer = size_max < MAX_TRANSFER ? size_max : MAX_TRANSFER;
+  }
+  if (block_size < SECTOR_SIZE || block_size > MAX_BLOCK_SIZE ||
+      (block_size & (block_size - 1)) != 0 || max_transfer < block_size) {
+    return SYS_ERR_UNSUPPORTED;
+  }
+  max_transfer -= max_transfer % block_size;
+  return SYS_OK;
 }
 
 static int map_queue(void) {
@@ -101,9 +149,11 @@ static int map_queue(void) {
   if (err != SYS_OK) {
     return err;
   }
-  err = sys_vspace_map(CAP_SLOT_VSPACE, frame, QUEUE_VADDR, 0, MAP_TO_END,
-                       PROT_READ | PROT_WRITE);
+  void* pages;
+  err = vm_map(frame, 0, MAP_TO_END, PROT_READ | PROT_WRITE, &pages);
   if (err == SYS_OK) {
+    driver_page = pages;
+    device_page = (void*)((uint8_t*)pages + FRAME_SIZE);
     err = sys_dma_map(PCI_DRIVER_SLOT_DMA, frame, 0, FRAME_SIZE, PROT_READ,
                       CAP_SLOT_ANY, &mapping);
   }
@@ -126,17 +176,24 @@ int disk_open(void) {
   if (err != SYS_OK) {
     return err;
   }
-  if (device.config_size < sizeof(uint64_t)) {
+  if (device.config_size < sizeof(((struct block_config*)NULL)->capacity)) {
     return SYS_ERR_UNSUPPORTED;
   }
-  err = virtio_negotiate(
-      &device, VIRTIO_F_VERSION_1 | VIRTIO_F_ACCESS_PLATFORM,
-      VIRTIO_F_ORDER_PLATFORM | FEATURE_READ_ONLY | FEATURE_FLUSH, &features);
+  err = virtio_negotiate(&device, VIRTIO_F_VERSION_1 | VIRTIO_F_ACCESS_PLATFORM,
+                         VIRTIO_F_ORDER_PLATFORM | FEATURE_READ_ONLY |
+                             FEATURE_FLUSH | FEATURE_BLOCK_SIZE |
+                             FEATURE_SIZE_MAX,
+                         &features);
   if (err != SYS_OK) {
     return err;
   }
 
-  // Sizes are powers of two.
+  err = read_limits();
+  if (err != SYS_OK) {
+    return err;
+  }
+
+  // Queue sizes are powers of two.
   queue_size = virtio_queue_max_size(&device, QUEUE);
   if (queue_size > MAX_QUEUE_SIZE) {
     queue_size = MAX_QUEUE_SIZE;
@@ -171,6 +228,14 @@ void disk_close(void) {
 
 uint64_t disk_sectors(void) {
   return sectors;
+}
+
+uint32_t disk_block_size(void) {
+  return block_size;
+}
+
+uint32_t disk_max_transfer(void) {
+  return max_transfer;
 }
 
 bool disk_read_only(void) {

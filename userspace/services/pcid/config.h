@@ -1,11 +1,12 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 // Access to PCI configuration space, which main.c maps at startup.
 
-// Aligned to 2 MiB so that the kernel can use large pages.
-#define CONFIG_VADDR 0x40000000ULL
+extern volatile uint8_t* config_space;
+
 #define BUS_SHIFT 20
 #define DEVICE_SHIFT 15
 #define FUNCTION_SHIFT 12
@@ -38,11 +39,15 @@ struct pci_function {
   unsigned function;
 };
 
+// Where the registers of a function start.
+static inline size_t config_offset(struct pci_function at) {
+  return ((size_t)at.bus << BUS_SHIFT) + ((size_t)at.device << DEVICE_SHIFT) +
+         ((size_t)at.function << FUNCTION_SHIFT);
+}
+
 static inline volatile uint32_t* config_register(struct pci_function at,
                                                  unsigned reg) {
-  return (volatile uint32_t*)(CONFIG_VADDR + ((uintptr_t)at.bus << BUS_SHIFT) +
-                              ((uintptr_t)at.device << DEVICE_SHIFT) +
-                              ((uintptr_t)at.function << FUNCTION_SHIFT) + reg);
+  return (volatile uint32_t*)(config_space + config_offset(at) + reg);
 }
 
 static inline uint32_t config_read(struct pci_function at, unsigned reg) {

@@ -2,6 +2,7 @@
 #include <memory_range.h>
 #include <stdbool.h>
 #include <syscall.h>
+#include <vm.h>
 #include <common/fdt.h>
 #include <common/fdt_pci.h>
 #include <pci/devices.h>
@@ -12,7 +13,8 @@
 #define DEVICES_PER_BUS 32
 #define FUNCTIONS_PER_DEVICE 8
 #define NO_DEVICE 0xffff
-#define DEVICE_TREE_VADDR 0x20000000ULL
+
+volatile uint8_t* config_space;
 
 static const void* dtb;
 static struct fdt_node bridge;
@@ -55,11 +57,15 @@ static bool add_function(struct pci_function at, struct bar_window* window) {
 
 static int map_config(size_t* size) {
   int err = sys_memory_range_info(CAP_SLOT_PCI_CONFIG, MEMORY_RANGE_SIZE, size);
-  if (err != SYS_OK) {
-    return err;
+  void* address;
+  if (err == SYS_OK) {
+    err = vm_map(CAP_SLOT_PCI_CONFIG, 0, MAP_TO_END, PROT_READ | PROT_WRITE,
+                 &address);
   }
-  return sys_vspace_map(CAP_SLOT_VSPACE, CAP_SLOT_PCI_CONFIG, CONFIG_VADDR, 0,
-                        MAP_TO_END, PROT_READ | PROT_WRITE);
+  if (err == SYS_OK) {
+    config_space = address;
+  }
+  return err;
 }
 
 static int find_window(struct bar_window* window) {
@@ -87,8 +93,7 @@ static int run(void) {
   }
   size_t dtb_size;
   if (err == SYS_OK) {
-    err = memory_range_map(CAP_SLOT_DEVICE_TREE, DEVICE_TREE_VADDR, &dtb,
-                           &dtb_size);
+    err = memory_range_map(CAP_SLOT_DEVICE_TREE, &dtb, &dtb_size);
   }
   if (err == SYS_OK &&
       fdt_find_compatible(dtb, "pci-host-ecam-generic", &bridge) != 0) {

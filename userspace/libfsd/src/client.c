@@ -7,18 +7,18 @@
 #include <common/syscall.h>
 #include "helpers.h"
 
+// Send a request and wait for its reply. Capabilities are given away even if this
+// fails.
 static int fsd_client_transact(uint32_t channel, uint16_t opcode,
                                const void* req_payload, size_t req_payload_len,
                                const uint32_t* send_caps, size_t num_send_caps,
                                void* resp_payload, size_t max_resp_len,
                                size_t* out_resp_len) {
-  uint8_t tx_buf[CHANNEL_MAX_MESSAGE_BYTES];
-  if (sizeof(struct fsd_msg_header) + req_payload_len > sizeof(tx_buf)) {
-    return FSD_ERR_INVALID_ARG;
-  }
-
+  static uint32_t next_txid;
+  uint32_t txid = __atomic_fetch_add(&next_txid, 1, __ATOMIC_RELAXED);
+  _Alignas(struct fsd_msg_header) uint8_t tx_buf[CHANNEL_MAX_MESSAGE_BYTES];
   struct fsd_msg_header* tx_hdr = (struct fsd_msg_header*)tx_buf;
-  tx_hdr->txid = 1;
+  tx_hdr->txid = txid;
   tx_hdr->version = FSD_PROTOCOL_VERSION;
   tx_hdr->opcode = opcode;
   tx_hdr->status = FSD_SUCCESS;
@@ -33,26 +33,32 @@ static int fsd_client_transact(uint32_t channel, uint16_t opcode,
   int err =
       sys_channel_write(channel, tx_buf, total_tx, send_caps, num_send_caps);
   if (err != SYS_OK) {
-    return FSD_ERR_IO;
+    for (size_t i = 0; i < num_send_caps; i++) {
+      sys_cap_delete(send_caps[i]);
+    }
+    return err == SYS_ERR_PEER_CLOSED ? FSD_ERR_NO_CONNECTION : FSD_ERR_IO;
   }
 
-  uint32_t observed = 0;
+  // The server answers every request or closes the channel.
   err = sys_object_wait_one(channel, SIGNAL_READABLE | SIGNAL_PEER_CLOSED,
-                            1000000000ULL, &observed);
-  if (err != SYS_OK || (observed & SIGNAL_PEER_CLOSED)) {
+                            TIMEOUT_FOREVER, NULL);
+  if (err != SYS_OK) {
     return FSD_ERR_IO;
   }
 
-  uint8_t rx_buf[CHANNEL_MAX_MESSAGE_BYTES];
+  _Alignas(struct fsd_msg_header) uint8_t rx_buf[CHANNEL_MAX_MESSAGE_BYTES];
   size_t actual_rx_bytes = 0;
   size_t actual_rx_caps = 0;
   err = sys_channel_read(channel, rx_buf, sizeof(rx_buf), &actual_rx_bytes,
                          NULL, 0, &actual_rx_caps);
-  if (err != SYS_OK || actual_rx_bytes < sizeof(struct fsd_msg_header)) {
+  if (err == SYS_ERR_PEER_CLOSED) {
+    return FSD_ERR_NO_CONNECTION;
+  }
+  const struct fsd_msg_header* rx_hdr = (const struct fsd_msg_header*)rx_buf;
+  if (err != SYS_OK || actual_rx_bytes < sizeof(struct fsd_msg_header) ||
+      rx_hdr->txid != txid) {
     return FSD_ERR_IO;
   }
-
-  const struct fsd_msg_header* rx_hdr = (const struct fsd_msg_header*)rx_buf;
   if (rx_hdr->status != FSD_SUCCESS) {
     return rx_hdr->status;
   }
@@ -75,6 +81,10 @@ int fsd_client_open(uint32_t dir_channel, const char* path, uint32_t flags,
                     uint32_t* out_channel, struct fsd_attr* out_attr) {
   if (dir_channel == 0 || path == NULL || out_channel == NULL) {
     return FSD_ERR_INVALID_ARG;
+  }
+
+  if (strlen(path) >= FSD_MAX_PATH_LEN) {
+    return FSD_ERR_NAME_TOO_LONG;
   }
 
   uint32_t client_ep = 0;
@@ -128,7 +138,8 @@ int fsd_client_read(uint32_t file_channel, uint64_t offset, void* buf,
     return err;
   }
 
-  size_t copy_bytes = (resp.actual_bytes < len) ? resp.actual_bytes : len;
+  size_t copy_bytes =
+      (resp.actual_bytes < req.count) ? resp.actual_bytes : req.count;
   memory_copy(buf, resp.data, copy_bytes);
 
   if (out_actual != NULL) {
@@ -152,7 +163,7 @@ int fsd_client_write(uint32_t file_channel, uint64_t offset, const void* buf,
   struct fsd_write_resp resp;
   memory_set(&resp, 0, sizeof(resp));
 
-  size_t req_size = sizeof(uint64_t) + sizeof(uint32_t) + to_write;
+  size_t req_size = offsetof(struct fsd_write_req, data) + to_write;
   int err = fsd_client_transact(file_channel, FSD_OP_WRITE, &req, req_size,
                                 NULL, 0, &resp, sizeof(resp), NULL);
   if (err != FSD_SUCCESS) {
@@ -226,6 +237,9 @@ int fsd_client_create(uint32_t dir_channel, const char* name, uint32_t type,
   if (dir_channel == 0 || name == NULL) {
     return FSD_ERR_INVALID_ARG;
   }
+  if (strlen(name) >= FSD_MAX_NAME_LEN) {
+    return FSD_ERR_NAME_TOO_LONG;
+  }
 
   uint32_t client_ep = 0;
   uint32_t server_ep = 0;
@@ -271,6 +285,9 @@ int fsd_client_create(uint32_t dir_channel, const char* name, uint32_t type,
 int fsd_client_unlink(uint32_t dir_channel, const char* name) {
   if (dir_channel == 0 || name == NULL) {
     return FSD_ERR_INVALID_ARG;
+  }
+  if (strlen(name) >= FSD_MAX_NAME_LEN) {
+    return FSD_ERR_NAME_TOO_LONG;
   }
 
   struct fsd_unlink_req req;

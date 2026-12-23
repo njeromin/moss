@@ -14,8 +14,9 @@
 #define SYSCALL_VSPACE_CREATE 0x10
 #define SYSCALL_VSPACE_DESTROY 0x11
 // Map part of a frame or memory range, given as an offset and size in whole
-// pages.
+// pages. Returns the address, which the kernel picks if VADDR_ANY is given.
 #define SYSCALL_VSPACE_MAP 0x12
+#define VADDR_ANY UINTPTR_MAX
 // A size which reaches from the offset to the end.
 #define MAP_TO_END SIZE_MAX
 // Must cover whole mappings, not parts of one.

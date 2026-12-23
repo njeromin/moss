@@ -68,7 +68,7 @@ struct task* task_create(struct process* proc, uintptr_t entry_point,
     map_result = user_space_map_frame(
         &proc->memory_space, user_stack_base,
         (struct frame_view){.frame = user_stack, .size = USER_STACK_SIZE},
-        PAGE_USER | PAGE_READ | PAGE_WRITE);
+        PAGE_USER | PAGE_READ | PAGE_WRITE, NULL);
     frame_release(user_stack);
   }
   if (map_result != SYS_OK) {

@@ -8,9 +8,6 @@
 #include <pci/driver.h>
 #include <program/program.h>
 
-#define INITRAMFS_VADDR 0x60000000ULL
-#define SCRATCH_VADDR 0x70000000ULL
-
 struct driver {
   uint32_t id;
   const char* program;
@@ -27,8 +24,7 @@ static const void* initramfs;
 static size_t initramfs_size;
 
 int drivers_init(void) {
-  return memory_range_map(CAP_SLOT_INITRAMFS, INITRAMFS_VADDR, &initramfs,
-                          &initramfs_size);
+  return memory_range_map(CAP_SLOT_INITRAMFS, &initramfs, &initramfs_size);
 }
 
 const struct driver* driver_find(uint32_t id) {
@@ -67,9 +63,8 @@ static int grant_device(const struct program* program, struct pci_function at,
     err = give(program, err, slot, PCI_DRIVER_SLOT_IRQ);
   }
   if (err == SYS_OK) {
-    err = sys_memory_range_slice(
-        CAP_SLOT_PCI_CONFIG, (uintptr_t)config_register(at, 0) - CONFIG_VADDR,
-        FRAME_SIZE, CAP_SLOT_ANY, &slot);
+    err = sys_memory_range_slice(CAP_SLOT_PCI_CONFIG, config_offset(at),
+                                 FRAME_SIZE, CAP_SLOT_ANY, &slot);
   }
   if (err == SYS_OK) {
     err = sys_cap_copy(slot, program->cnode, PCI_DRIVER_SLOT_CONFIG,
@@ -100,7 +95,7 @@ void driver_start(const struct driver* driver, struct pci_function at,
   struct program program;
   int err = SYS_ERR_NOT_FOUND;
   if (cpio_find(initramfs, initramfs_size, driver->program, &file) == 0) {
-    err = program_load(file.data, file.size, SCRATCH_VADDR, &program);
+    err = program_load(file.data, file.size, &program);
   }
   if (err == SYS_OK) {
     err = grant_device(&program, at, window, bars, interrupt_line);

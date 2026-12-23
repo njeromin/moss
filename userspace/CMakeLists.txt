@@ -38,6 +38,7 @@ add_library(libc STATIC
     libc/src/memory_range.c
     libc/src/string.c
     libc/src/memory.c
+    libc/src/vm.c
 )
 target_link_libraries(libc PUBLIC userspace_options)
 
