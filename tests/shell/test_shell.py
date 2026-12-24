@@ -193,6 +193,7 @@ def test_typing(m):
     m.until(b"x" * 1023 + b"\a" * 77)
     m.until(b"\b \b" * 1023)
     expect(m.run(b"pwd"), b"/\n")
+    expect(m.run(b"clear"), b"\x1b[2J\x1b[H\n")
 
 
 def test_programs(m):

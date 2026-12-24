@@ -205,6 +205,12 @@ static void do_pwd(const char* const* arguments, size_t count) {
   console_print("\n");
 }
 
+static void do_clear(const char* const* arguments, size_t count) {
+  (void)arguments;
+  (void)count;
+  console_print("\x1b[2J\x1b[H");
+}
+
 // Separate the last name of a full path from its directory. Returns NULL for the root.
 static char* split(char* path) {
   char* name = NULL;
@@ -436,6 +442,7 @@ static void do_help(const char* const* arguments, size_t count) {
       "rmdir path...   delete empty directories\n"
       "cd [directory]  change the current directory\n"
       "pwd             show the current directory\n"
+      "clear           clear the screen\n"
       "help            show this\n"
       "Anything else runs a program from /bin, or from any path with a slash.\n"
       "Ctrl-C stops a program or command. Ctrl-U clears the line.\n");
@@ -523,7 +530,8 @@ void commands_run(const char* const* arguments, size_t count) {
     const char* name;
     void (*run)(const char* const* arguments, size_t count);
   } commands[] = {
-      {"cat", do_cat},     {"cd", do_cd}, {"cp", do_cp}, {"help", do_help},
+      {"cat", do_cat},     {"cd", do_cd}, {"clear", do_clear}, {"cp", do_cp},
+      {"help", do_help},
       {"ls", do_ls},       {"mkdir", do_mkdir}, {"mv", do_mv},
       {"pwd", do_pwd},     {"rm", do_rm}, {"rmdir", do_rmdir},
   };
