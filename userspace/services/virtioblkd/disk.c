@@ -5,7 +5,7 @@
 #include <syscall.h>
 #include <vm.h>
 #include <pci/driver.h>
-#include "virtio_pci.h"
+#include <virtio/pci.h>
 
 #define FEATURE_SIZE_MAX (1ULL << 1)
 #define FEATURE_READ_ONLY (1ULL << 5)

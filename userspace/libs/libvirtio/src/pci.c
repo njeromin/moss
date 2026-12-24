@@ -1,4 +1,4 @@
-#include "virtio_pci.h"
+#include <virtio/pci.h>
 
 #include <io.h>
 #include <syscall.h>
@@ -126,8 +126,7 @@ int virtio_open(struct virtio_device* device) {
     }
     at = (header >> 8) & 0xfc;
   }
-  if (device->common == NULL || device->notify == NULL || device->isr == NULL ||
-      device->config == NULL) {
+  if (device->common == NULL || device->notify == NULL || device->isr == NULL) {
     return SYS_ERR_UNSUPPORTED;  // Older than virtio 1.0.
   }
   if (!virtio_reset(device)) {

@@ -9,6 +9,7 @@
 
 enum pci_device_kind {
   PCI_DEVICE_BLOCK = 1,  // Speaks the protocol in blk/protocol.h.
+  PCI_DEVICE_RNG = 2,
 };
 
 struct pci_device {

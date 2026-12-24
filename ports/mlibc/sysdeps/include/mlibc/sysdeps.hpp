@@ -15,6 +15,8 @@ struct OsSysdepTags :
 	GetPid, Tgkill, Kill, Sigaction, Sigprocmask, Sysconf,
 	// Time
 	ClockGet, ClockGetres, Sleep,
+	// Entropy
+	GetEntropy,
 	// Files
 	Open, Openat, Read, Write, Pread, Pwrite, Ftruncate, Mkdir, Mkdirat, Rmdir, Unlinkat,
 	Rename, Renameat, Fsync, Fdatasync, Sync, Seek, Close, Isatty, Stat, Access,

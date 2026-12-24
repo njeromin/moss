@@ -24,6 +24,7 @@ foreach(name IN ITEMS DISK EXTRA_DISK)
     list(APPEND args -drive "if=none,id=${name},format=raw,file=${disk_path}"
         -device virtio-blk-pci,drive=${name},iommu_platform=on,disable-legacy=on)
 endforeach()
+list(APPEND args -device virtio-rng-pci,iommu_platform=on,disable-legacy=on)
 if(BOOT_ARGS)
     list(APPEND args -append "${BOOT_ARGS}")
 endif()

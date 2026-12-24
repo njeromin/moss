@@ -18,6 +18,10 @@
 // supported clock. Check that before creating or receiving any capabilities, as they
 // use up empty slots.
 #define PROGRAM_SLOT_CLOCK 13
+// Channel to an RNG driver, used as in rng/client.h. Empty if the machine has no
+// supported RNG device. Check that before creating or receiving any capabilities, as
+// they use up empty slots.
+#define PROGRAM_SLOT_RNG 14
 
 #define PROGRAM_MAX_ARGUMENTS 32
 // All of their channels are sent in one message.
@@ -37,12 +41,13 @@ struct program_startup {
 // These return a syscall error code.
 
 // Start a loaded program and give it these capabilities, which the caller loses even
-// if this fails, except for the clock, which is copied and may be CAP_SLOT_NULL. That
-// includes the entries' channels. The first argument is the name of the program. Gives
-// a channel which closes when the program ends. As with program_start, the program must
-// not be used afterwards.
+// if this fails, except for the clock and rng, which are copied and may be
+// CAP_SLOT_NULL. That includes the entries' channels. The first argument is the name
+// of the program. Gives a channel which closes when the program ends. As with
+// program_start, the program must not be used afterwards.
 int program_start_console(const struct program* program, uint32_t console,
-                          uint32_t clock, const struct program_startup* startup,
+                          uint32_t clock, uint32_t rng,
+                          const struct program_startup* startup,
                           uint32_t* ended);
 
 // Close the entries' channels, if they will not be given to a program after all.

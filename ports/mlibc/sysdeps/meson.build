@@ -8,6 +8,7 @@ os_sources = files(
 	'generic/files.cpp',
 	'generic/memory.cpp',
 	'generic/process.cpp',
+	'generic/entropy.cpp',
 	'generic/time.cpp',
 )
 rtld_sources += os_sources

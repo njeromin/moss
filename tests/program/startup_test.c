@@ -138,8 +138,8 @@ static int start(struct namespace_entry* entries, size_t entry_count,
   for (size_t i = 0; i < argument_count; ++i) {
     startup.arguments[i] = arguments[i];
   }
-  return program_start_console(&program, CONSOLE, CAP_SLOT_NULL, &startup,
-                               &ended);
+  return program_start_console(&program, CONSOLE, CAP_SLOT_NULL, CAP_SLOT_NULL,
+                               &startup, &ended);
 }
 
 static void test_contents(void) {

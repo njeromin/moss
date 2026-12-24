@@ -64,7 +64,8 @@ void program_close_entries(const struct program_startup* startup) {
 }
 
 int program_start_console(const struct program* program, uint32_t console,
-                          uint32_t clock, const struct program_startup* startup,
+                          uint32_t clock, uint32_t rng,
+                          const struct program_startup* startup,
                           uint32_t* ended) {
   uint32_t end;
   uint32_t program_end;
@@ -87,6 +88,10 @@ int program_start_console(const struct program* program, uint32_t console,
       clock != CAP_SLOT_NULL
           ? sys_cap_copy(clock, program->cnode, PROGRAM_SLOT_CLOCK,
                          CAP_RIGHT_READ, NULL)
+          : SYS_OK,
+      rng != CAP_SLOT_NULL
+          ? sys_cap_copy(rng, program->cnode, PROGRAM_SLOT_RNG,
+                         CAP_RIGHT_READ | CAP_RIGHT_WRITE, NULL)
           : SYS_OK,
   };
   for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); ++i) {

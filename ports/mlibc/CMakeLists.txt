@@ -35,6 +35,7 @@ set(system_includes
     "${PROJECT_SOURCE_DIR}/userspace/libs/libfsd/include"
     "${PROJECT_SOURCE_DIR}/userspace/libs/libnamespace/include"
     "${PROJECT_SOURCE_DIR}/userspace/libs/libprogram/include"
+    "${PROJECT_SOURCE_DIR}/userspace/libs/librng/include"
     "${PROJECT_SOURCE_DIR}/userspace/libs/libserial/include")
 
 set(command_flags ${target_flags})
@@ -84,6 +85,7 @@ add_library(mlibc_system STATIC
     "${userspace}/libs/libnamespace/src/namespace.c"
     "${userspace}/libs/libprogram/src/console.c"
     "${userspace}/libs/libprogram/src/program.c"
+    "${userspace}/libs/librng/src/client.c"
     "${userspace}/libs/libserial/src/client.c")
 target_include_directories(mlibc_system PRIVATE
     ${system_includes} "${userspace}/libs/libmoss/include")

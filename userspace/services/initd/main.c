@@ -27,6 +27,8 @@ static size_t initramfs_size;
 
 // Page which tells the date, if there is a clock.
 static uint32_t date = CAP_SLOT_NULL;
+// Channel to the RNG driver, if there is one.
+static uint32_t rng = CAP_SLOT_NULL;
 
 static bool find_program(const char* name, struct cpio_file* file) {
   if (cpio_find(initramfs, initramfs_size, name, file) != 0) {
@@ -114,6 +116,13 @@ static void use_pci(const void* dtb) {
   while (pci_next_device(devices, &device, &channel)) {
     if (device.kind == PCI_DEVICE_BLOCK) {
       use_disk(channel);
+    } else if (device.kind == PCI_DEVICE_RNG) {
+      log_line("initd: found rng device (%04x)", device.requester_id);
+      if (rng == CAP_SLOT_NULL) {
+        rng = channel;
+      } else {
+        sys_cap_delete(channel);
+      }
     } else {
       sys_cap_delete(channel);
     }
@@ -163,7 +172,7 @@ static int start_shell(const struct cpio_file* shell, uint32_t control,
   struct program_startup startup = {
       .argument_count = 1, .arguments = {"shell"}, .directory = "/"};
   mounts_open(&startup);
-  return program_start_console(&program, serial, date, &startup, ended);
+  return program_start_console(&program, serial, date, rng, &startup, ended);
 }
 
 // Keep a shell running for as long as there is a serial port.

@@ -27,11 +27,16 @@ struct running {
 
 // Given to every program. CAP_SLOT_NULL if there is none.
 static uint32_t clock = CAP_SLOT_NULL;
+static uint32_t rng = CAP_SLOT_NULL;
 
 void run_init(void) {
   size_t size;
   if (sys_frame_info(PROGRAM_SLOT_CLOCK, &size) == SYS_OK) {
     clock = PROGRAM_SLOT_CLOCK;
+  }
+  int err = sys_object_wait_one(PROGRAM_SLOT_RNG, SIGNAL_READABLE, 0, NULL);
+  if (err == SYS_OK || err == SYS_ERR_TIMED_OUT) {
+    rng = PROGRAM_SLOT_RNG;
   }
 }
 
@@ -91,7 +96,7 @@ static int start(const struct program* program,
     sys_cap_delete(running->process);
     return err;
   }
-  err = program_start_console(program, program_end, clock, startup,
+  err = program_start_console(program, program_end, clock, rng, startup,
                               &running->ended);
   if (err != SYS_OK) {
     sys_cap_delete(running->console);

@@ -33,6 +33,7 @@ extern "C" [[noreturn]] void __mlibc_entry(int (*main)(int argc, char **argv, ch
 	static struct program_startup startup;
 
 	os::open_clock();
+	os::open_rng();
 	if (program_get_startup(&startup) != SYS_OK)
 		startup = {};
 	os::open_files(startup);

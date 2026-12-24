@@ -21,6 +21,9 @@ uint64_t to_timeout(const struct timespec *time);
 // Find the page with the date. This must run before anything else keeps a capability.
 void open_clock();
 
+// Find the channel to the RNG driver. This must run before anything else keeps a capability.
+void open_rng();
+
 // Take over the namespace and current directory which the program was given.
 void open_files(const struct program_startup &startup);
 
