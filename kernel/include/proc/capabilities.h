@@ -33,6 +33,7 @@ enum cap_type {
   CAP_TYPE_NOTIFICATION,
   CAP_TYPE_IRQ_RANGE,
   CAP_TYPE_IRQ,
+  CAP_TYPE_RESERVED,  // Held by the kernel while receiving capabilities.
 };
 
 struct capability {
@@ -93,6 +94,23 @@ void cap_release(const struct capability* cap);
 int cap_table_insert(struct capability_table* table, cap_ptr_t slot,
                      const struct capability* cap,
                      cap_ptr_t* out_assigned_slot);
+
+// Reserve count empty slots atomically, so that filling them later cannot fail
+// for lack of slots or memory. On failure nothing is reserved. The caller must
+// pass the reserved slots to cap_table_commit() or cap_table_unreserve(), and
+// keep the table's process alive until then.
+int cap_table_reserve(struct capability_table* table, size_t count,
+                      cap_ptr_t* out_slots);
+
+// Fill slots obtained from cap_table_reserve(), taking over each capability's
+// reference. Fails with SYS_ERR_INVALID_CAP if the table has been destroyed, in
+// which case the reserved slots are released and the caller keeps its references.
+int cap_table_commit(struct capability_table* table, const cap_ptr_t* slots,
+                     const struct capability* caps, size_t count);
+
+// Release slots obtained from cap_table_reserve() without filling them.
+void cap_table_unreserve(struct capability_table* table,
+                         const cap_ptr_t* slots, size_t count);
 
 // Copy a capability to another table, or the same one. A nonzero mask removes
 // rights. Channels cannot be copied.

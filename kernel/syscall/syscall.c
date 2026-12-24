@@ -1039,27 +1039,14 @@ void syscall_handler(size_t syscall_num,
         struct channel_endpoint* ep =
             (struct channel_endpoint*)cap_channel.object;
 
-        struct capability received_caps[CHANNEL_MAX_MESSAGE_CAPS];
         size_t actual_len = 0;
         size_t actual_caps = 0;
 
         int read_res =
-            channel_read(ep, &caller_proc->memory_space, user_buf, max_buf_len,
-                         &actual_len, received_caps, max_caps, &actual_caps);
+            channel_read(ep, caller_proc, user_buf, max_buf_len, &actual_len,
+                         user_caps_out, max_caps, &actual_caps);
         cap_release(&cap_channel);
-        if (read_res != SYS_OK) {
-          *ret0 = (trap_register_t)read_res;
-          if (ret1 != NULL) {
-            *ret1 =
-                (trap_register_t)(actual_len | (((uint64_t)actual_caps) << 32));
-          }
-          break;
-        }
-
-        channel_receive_caps(caller_proc, received_caps, actual_caps,
-                             user_caps_out);
-
-        *ret0 = (trap_register_t)SYS_OK;
+        *ret0 = (trap_register_t)read_res;
         if (ret1 != NULL) {
           *ret1 =
               (trap_register_t)(actual_len | (((uint64_t)actual_caps) << 32));
