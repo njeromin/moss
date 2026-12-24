@@ -11,8 +11,8 @@
 
 #define QUEUE 0
 
+#define MAX_CLIENTS 16
 #define WAKE_INTERRUPT (1ULL << 0)
-#define WAKE_CLIENT (1ULL << 1)
 
 #define MAX_QUEUE_SIZE 8  // virtio-rng only needs 1 request at a time
 #define DESCRIPTOR_DEVICE_WRITES 2
@@ -55,6 +55,11 @@ struct device_page {
 _Static_assert(sizeof(struct driver_page) <= FRAME_SIZE, "one page");
 _Static_assert(sizeof(struct device_page) <= FRAME_SIZE, "one page");
 
+struct client {
+  uint32_t channel;
+  bool active;
+};
+
 static volatile struct driver_page* driver_page;
 static volatile struct device_page* device_page;
 static uint64_t driver_address;
@@ -69,6 +74,12 @@ static uint16_t next_used;
 static bool in_flight;
 static uint32_t requested_len;
 static uint32_t pending_id;
+static size_t pending_client;
+static struct client clients[MAX_CLIENTS];
+
+static uint64_t client_bit(size_t index) {
+  return 1ULL << (1 + index);
+}
 
 static int map_queue(void) {
   uint32_t frame;
@@ -162,8 +173,11 @@ static void submit_request(uint32_t length) {
   in_flight = true;
 }
 
-static void send_reply(uint32_t id, int32_t status,
+static void send_reply(size_t index, uint32_t id, int32_t status,
                        const volatile uint8_t* data, uint32_t len) {
+  if (!clients[index].active) {
+    return;
+  }
   struct rng_reply reply = {
       .id = id,
       .status = status,
@@ -172,7 +186,33 @@ static void send_reply(uint32_t id, int32_t status,
   for (uint32_t i = 0; i < len && i < RNG_MAX_BYTES; ++i) {
     reply.data[i] = data[i];
   }
-  sys_channel_write(PCI_DRIVER_SLOT_CLIENT, &reply, sizeof(reply), NULL, 0);
+  sys_channel_write(clients[index].channel, &reply, sizeof(reply), NULL, 0);
+}
+
+static void close_client(size_t index) {
+  if (!clients[index].active) {
+    return;
+  }
+  sys_cap_delete(clients[index].channel);
+  clients[index].active = false;
+}
+
+static int add_client(uint32_t wake, uint32_t channel) {
+  for (size_t i = 0; i < MAX_CLIENTS; ++i) {
+    if (clients[i].active) {
+      continue;
+    }
+    int err = sys_channel_bind(channel, SIGNAL_READABLE | SIGNAL_PEER_CLOSED,
+                               wake, client_bit(i));
+    if (err != SYS_OK) {
+      sys_cap_delete(channel);
+      return RNG_ERR_IO;
+    }
+    clients[i] = (struct client){.channel = channel, .active = true};
+    return RNG_OK;
+  }
+  sys_cap_delete(channel);
+  return RNG_ERR_BUSY;
 }
 
 static void handle_interrupt(void) {
@@ -193,45 +233,79 @@ static void handle_interrupt(void) {
 
   if (id != 0) {
     log_line("virtiorngd: unexpected used descriptor %u", id);
-    send_reply(pending_id, RNG_ERR_IO, NULL, 0);
+    send_reply(pending_client, pending_id, RNG_ERR_IO, NULL, 0);
     return;
   }
   if (len > requested_len) {
     len = requested_len;
   }
-  send_reply(pending_id, RNG_OK, device_page->entropy, len);
+  send_reply(pending_client, pending_id, RNG_OK, device_page->entropy, len);
 }
 
-static bool handle_client(void) {
+static void delete_caps(const uint32_t* caps, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    sys_cap_delete(caps[i]);
+  }
+}
+
+static void handle_client(uint32_t wake, size_t index) {
   _Alignas(
       struct rng_request) static uint8_t message[CHANNEL_MAX_MESSAGE_BYTES];
+  uint32_t caps[CHANNEL_MAX_MESSAGE_CAPS];
   size_t size = 0;
   size_t cap_count = 0;
   for (;;) {
-    int err = sys_channel_read(PCI_DRIVER_SLOT_CLIENT, message, sizeof(message),
-                               &size, NULL, 0, &cap_count);
+    int err = sys_channel_read(clients[index].channel, message, sizeof(message),
+                               &size, caps, CHANNEL_MAX_MESSAGE_CAPS,
+                               &cap_count);
     if (err != SYS_OK) {
-      return err != SYS_ERR_WOULD_BLOCK;
+      if (err != SYS_ERR_WOULD_BLOCK) {
+        close_client(index);
+      }
+      return;
     }
-    if (size != sizeof(struct rng_request) || cap_count != 0) {
+    if (size != sizeof(struct rng_request)) {
+      delete_caps(caps, cap_count);
       uint32_t id = size >= sizeof(uint32_t)
                         ? ((const struct rng_request*)message)->id
                         : 0;
-      send_reply(id, RNG_ERR_INVALID, NULL, 0);
+      send_reply(index, id, RNG_ERR_INVALID, NULL, 0);
       continue;
     }
     const struct rng_request* request = (const struct rng_request*)message;
-    if (in_flight) {
-      send_reply(request->id, RNG_ERR_BUSY, NULL, 0);
+    if (request->op == RNG_OP_CLONE) {
+      if (cap_count != 1) {
+        delete_caps(caps, cap_count);
+        send_reply(index, request->id, RNG_ERR_INVALID, NULL, 0);
+        continue;
+      }
+      int status = add_client(wake, caps[0]);
+      send_reply(index, request->id, status, NULL, 0);
       continue;
     }
-    if (request->length == 0 || request->length > RNG_MAX_BYTES) {
-      send_reply(request->id, RNG_ERR_INVALID, NULL, 0);
+    delete_caps(caps, cap_count);
+    if (request->op != RNG_OP_READ || cap_count != 0 ||
+        request->length == 0 || request->length > RNG_MAX_BYTES) {
+      send_reply(index, request->id, RNG_ERR_INVALID, NULL, 0);
+      continue;
+    }
+    if (in_flight) {
+      send_reply(index, request->id, RNG_ERR_BUSY, NULL, 0);
       continue;
     }
     pending_id = request->id;
+    pending_client = index;
     submit_request(request->length);
   }
+}
+
+static bool any_client_active(void) {
+  for (size_t i = 0; i < MAX_CLIENTS; ++i) {
+    if (clients[i].active) {
+      return true;
+    }
+  }
+  return false;
 }
 
 static int serve(uint32_t wake) {
@@ -239,17 +313,15 @@ static int serve(uint32_t wake) {
   if (err == SYS_OK) {
     err = sys_irq_ack(PCI_DRIVER_SLOT_IRQ);
   }
-  if (err == SYS_OK) {
-    err = sys_channel_bind(PCI_DRIVER_SLOT_CLIENT,
-                           SIGNAL_READABLE | SIGNAL_PEER_CLOSED, wake,
-                           WAKE_CLIENT);
-  }
   if (err != SYS_OK) {
+    sys_cap_delete(PCI_DRIVER_SLOT_CLIENT);
     return err;
   }
+  if (add_client(wake, PCI_DRIVER_SLOT_CLIENT) != RNG_OK) {
+    return SYS_ERR_NO_MEM;
+  }
 
-  bool closed = false;
-  while (err == SYS_OK && !(closed && !in_flight)) {
+  while (err == SYS_OK && (any_client_active() || in_flight)) {
     uint64_t bits = 0;
     err = sys_notification_wait(wake, TIMEOUT_FOREVER, &bits);
     if (err != SYS_OK) {
@@ -259,9 +331,14 @@ static int serve(uint32_t wake) {
       handle_interrupt();
       sys_irq_ack(PCI_DRIVER_SLOT_IRQ);
     }
-    if (bits & WAKE_CLIENT) {
-      closed = handle_client();
+    for (size_t i = 0; i < MAX_CLIENTS; ++i) {
+      if ((bits & client_bit(i)) && clients[i].active) {
+        handle_client(wake, i);
+      }
     }
+  }
+  for (size_t i = 0; i < MAX_CLIENTS; ++i) {
+    close_client(i);
   }
   return err;
 }
@@ -276,13 +353,15 @@ int main(void) {
     log_line("virtiorngd: ready");
     err = serve(wake);
     rng_close();
-  } else if (err == SYS_ERR_UNSUPPORTED) {
-    log_line("virtiorngd: device is not supported, or would bypass the IOMMU");
+  } else {
+    if (err == SYS_ERR_UNSUPPORTED) {
+      log_line("virtiorngd: device is not supported, or would bypass the IOMMU");
+    }
+    // Exiting does not close it, so tell the client.
+    sys_cap_delete(PCI_DRIVER_SLOT_CLIENT);
   }
   if (err != SYS_OK) {
     log_line("virtiorngd: stopped (error -%u)", (unsigned)-err);
   }
-  // Exiting does not close it, so tell the client.
-  sys_cap_delete(PCI_DRIVER_SLOT_CLIENT);
   return err != SYS_OK;
 }

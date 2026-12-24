@@ -5,6 +5,7 @@
 #include <syscall.h>
 #include <fsd/client.h>
 #include <program/console.h>
+#include <rng/client.h>
 #include <serial/client.h>
 #include "console.h"
 
@@ -96,7 +97,11 @@ static int start(const struct program* program,
     sys_cap_delete(running->process);
     return err;
   }
-  err = program_start_console(program, program_end, clock, rng, startup,
+  uint32_t child_rng = CAP_SLOT_NULL;
+  if (rng != CAP_SLOT_NULL && rng_clone(rng, &child_rng) != 0) {
+    child_rng = CAP_SLOT_NULL;
+  }
+  err = program_start_console(program, program_end, clock, child_rng, startup,
                               &running->ended);
   if (err != SYS_OK) {
     sys_cap_delete(running->console);

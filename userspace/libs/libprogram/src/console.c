@@ -89,10 +89,8 @@ int program_start_console(const struct program* program, uint32_t console,
           ? sys_cap_copy(clock, program->cnode, PROGRAM_SLOT_CLOCK,
                          CAP_RIGHT_READ, NULL)
           : SYS_OK,
-      rng != CAP_SLOT_NULL
-          ? sys_cap_copy(rng, program->cnode, PROGRAM_SLOT_RNG,
-                         CAP_RIGHT_READ | CAP_RIGHT_WRITE, NULL)
-          : SYS_OK,
+      rng != CAP_SLOT_NULL ? program_give(program, rng, PROGRAM_SLOT_RNG)
+                           : SYS_OK,
   };
   for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); ++i) {
     err = err == SYS_OK ? results[i] : err;

@@ -41,10 +41,11 @@ struct program_startup {
 // These return a syscall error code.
 
 // Start a loaded program and give it these capabilities, which the caller loses even
-// if this fails, except for the clock and rng, which are copied and may be
-// CAP_SLOT_NULL. That includes the entries' channels. The first argument is the name
-// of the program. Gives a channel which closes when the program ends. As with
-// program_start, the program must not be used afterwards.
+// if this fails, except for the clock, which is copied and may be CAP_SLOT_NULL.
+// The rng channel may also be CAP_SLOT_NULL, and is moved when given. That includes
+// the entries' channels. The first argument is the name of the program. Gives a
+// channel which closes when the program ends. As with program_start, the program must
+// not be used afterwards.
 int program_start_console(const struct program* program, uint32_t console,
                           uint32_t clock, uint32_t rng,
                           const struct program_startup* startup,

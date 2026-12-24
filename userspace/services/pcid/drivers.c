@@ -25,6 +25,9 @@ static const struct driver drivers[] = {
     {0x10441af4, "virtiorngd", PCI_DEVICE_RNG},
     // The same, but it also supports drivers older than virtio 1.0.
     {0x10051af4, "virtiorngd", PCI_DEVICE_RNG},
+    {0x10431af4, "virtioconsoled", PCI_DEVICE_CONSOLE},
+    // The same, but it also supports drivers older than virtio 1.0.
+    {0x10031af4, "virtioconsoled", PCI_DEVICE_CONSOLE},
 };
 
 static const void* initramfs;

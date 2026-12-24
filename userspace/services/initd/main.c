@@ -10,6 +10,7 @@
 #include <fsd/client.h>
 #include <program/console.h>
 #include <program/program.h>
+#include <rng/client.h>
 #include <serial/client.h>
 #include <services/clock.h>
 #include <services/filesystem.h>
@@ -21,6 +22,19 @@
 // Enough to say what is wrong when other programs use up the memory.
 #define SHELL_MEMORY_RESERVED (4 * 1024 * 1024)
 #define RESTART_DELAY_NS 1000000000ULL
+#define MAX_CONSOLES 8
+
+struct console {
+  uint32_t control;
+  uint32_t ended;
+  uint64_t restart_at;
+  bool alive;
+  bool running;
+  bool cleared;
+};
+
+static struct console consoles[MAX_CONSOLES];
+static size_t console_count;
 
 static const void* initramfs;
 static size_t initramfs_size;
@@ -98,6 +112,19 @@ static void use_disk(uint32_t disk) {
   }
 }
 
+static void add_console(uint32_t control) {
+  if (console_count >= MAX_CONSOLES) {
+    log_line("initd: too many consoles");
+    sys_cap_delete(control);
+    return;
+  }
+  consoles[console_count++] = (struct console){
+      .control = control,
+      .ended = CAP_SLOT_NULL,
+      .alive = true,
+  };
+}
+
 static void use_pci(const void* dtb) {
   struct cpio_file pcid;
   if (!find_program("pcid", &pcid)) {
@@ -123,6 +150,9 @@ static void use_pci(const void* dtb) {
       } else {
         sys_cap_delete(channel);
       }
+    } else if (device.kind == PCI_DEVICE_CONSOLE) {
+      log_line("initd: found console device (%04x)", device.requester_id);
+      add_console(channel);
     } else {
       sys_cap_delete(channel);
     }
@@ -145,16 +175,15 @@ static void use_clock(const void* dtb) {
 
 // Hide the messages from starting the system, unless they say that something is wrong with
 // the root. Those after a shell has stopped may say why, so they stay.
-static void clear_screen(uint32_t serial) {
+static void clear_screen(struct console* console, uint32_t serial) {
   static const char clear[] = "\x1b[2J\x1b[H";
-  static bool cleared;
-  if (!cleared && !mounts_doubtful()) {
-    cleared = true;
+  if (!console->cleared && !mounts_doubtful()) {
+    console->cleared = true;
     serial_write(serial, clear, sizeof(clear) - 1);
   }
 }
 
-static int start_shell(const struct cpio_file* shell, uint32_t control,
+static int start_shell(const struct cpio_file* shell, struct console* console,
                        uint32_t* ended) {
   struct program program;
   int err = program_load(shell->data, shell->size, SHELL_MEMORY_RESERVED,
@@ -162,38 +191,140 @@ static int start_shell(const struct cpio_file* shell, uint32_t control,
   if (err != SYS_OK) {
     return err;
   }
+  uint32_t child_rng = CAP_SLOT_NULL;
+  if (rng != CAP_SLOT_NULL && rng_clone(rng, &child_rng) != 0) {
+    log_line("initd: cannot clone rng channel");
+    child_rng = CAP_SLOT_NULL;
+  }
   uint32_t serial;
-  err = serial_connect(control, &serial);
+  err = serial_connect(console->control, &serial);
   if (err != SYS_OK) {
+    if (child_rng != CAP_SLOT_NULL) {
+      sys_cap_delete(child_rng);
+    }
     program_destroy(&program);
     return err;
   }
-  clear_screen(serial);
+  clear_screen(console, serial);
   struct program_startup startup = {
       .argument_count = 1, .arguments = {"shell"}, .directory = "/"};
   mounts_open(&startup);
-  return program_start_console(&program, serial, date, rng, &startup, ended);
+  return program_start_console(&program, serial, date, child_rng, &startup,
+                               ended);
 }
 
-// Keep a shell running for as long as there is a serial port.
-static void use_shell(uint32_t control) {
+static uint64_t control_bit(size_t index) {
+  return 1ULL << (index * 2);
+}
+
+static uint64_t ended_bit(size_t index) {
+  return 1ULL << (index * 2 + 1);
+}
+
+static void launch_console_shell(const struct cpio_file* shell, uint32_t wake,
+                                 size_t index) {
+  struct console* console = &consoles[index];
+  int err = start_shell(shell, console, &console->ended);
+  if (err != SYS_OK) {
+    log_line("initd: cannot start the shell (error -%u)", (unsigned)-err);
+    console->alive = false;
+    sys_cap_delete(console->control);
+    return;
+  }
+  console->running = true;
+  console->restart_at = 0;
+  err = sys_channel_bind(console->ended, SIGNAL_PEER_CLOSED, wake,
+                         ended_bit(index));
+  if (err != SYS_OK) {
+    log_line("initd: cannot watch shell (error -%u)", (unsigned)-err);
+    console->alive = false;
+    console->running = false;
+    sys_cap_delete(console->ended);
+    console->ended = CAP_SLOT_NULL;
+    sys_cap_delete(console->control);
+  }
+}
+
+// Keep a shell running on every console for as long as its driver is alive.
+static void run_consoles(void) {
+  if (console_count == 0) {
+    return;
+  }
   struct cpio_file shell;
   if (!find_program("shell", &shell)) {
     return;
   }
-  do {
-    uint32_t ended;
-    int err = start_shell(&shell, control, &ended);
-    if (err != SYS_OK) {
-      log_line("initd: cannot start the shell (error -%u)", (unsigned)-err);
-      return;
+  uint32_t wake;
+  if (sys_notification_create(CAP_SLOT_ANY, &wake) != SYS_OK) {
+    log_line("initd: cannot create console notification");
+    return;
+  }
+  for (size_t i = 0; i < console_count; ++i) {
+    if (sys_channel_bind(consoles[i].control, SIGNAL_PEER_CLOSED, wake,
+                         control_bit(i)) != SYS_OK) {
+      consoles[i].alive = false;
+      sys_cap_delete(consoles[i].control);
+      continue;
     }
-    sys_object_wait_one(ended, SIGNAL_PEER_CLOSED, TIMEOUT_FOREVER, NULL);
-    sys_cap_delete(ended);
-    log_line("initd: shell has stopped");
-  } while (sys_object_wait_one(control, SIGNAL_PEER_CLOSED, RESTART_DELAY_NS,
-                               NULL) == SYS_ERR_TIMED_OUT);
-  log_line("initd: serial port driver has stopped");
+    launch_console_shell(&shell, wake, i);
+  }
+
+  for (;;) {
+    bool any_active = false;
+    uint64_t now = 0;
+    sys_clock_get(&now);
+    uint64_t timeout = TIMEOUT_FOREVER;
+    for (size_t i = 0; i < console_count; ++i) {
+      struct console* console = &consoles[i];
+      if (!console->alive) {
+        continue;
+      }
+      if (!console->running && console->restart_at != 0) {
+        if (now >= console->restart_at) {
+          launch_console_shell(&shell, wake, i);
+          if (!console->alive) {
+            continue;
+          }
+        } else {
+          uint64_t wait = console->restart_at - now;
+          if (wait < timeout) {
+            timeout = wait;
+          }
+        }
+      }
+      any_active = true;
+    }
+    if (!any_active) {
+      break;
+    }
+    uint64_t bits = 0;
+    int err = sys_notification_wait(wake, timeout, &bits);
+    if (err != SYS_OK && err != SYS_ERR_TIMED_OUT) {
+      break;
+    }
+    sys_clock_get(&now);
+    for (size_t i = 0; i < console_count; ++i) {
+      struct console* console = &consoles[i];
+      if (bits & control_bit(i)) {
+        if (console->alive) {
+          log_line("initd: console driver has stopped");
+          console->alive = false;
+          console->restart_at = 0;
+          sys_cap_delete(console->control);
+        }
+      }
+      if ((bits & ended_bit(i)) && console->running) {
+        sys_cap_delete(console->ended);
+        console->ended = CAP_SLOT_NULL;
+        console->running = false;
+        log_line("initd: shell has stopped");
+        if (console->alive) {
+          console->restart_at = now + RESTART_DELAY_NS;
+        }
+      }
+    }
+  }
+  sys_cap_delete(wake);
 }
 
 static void use_serial(const void* dtb) {
@@ -207,7 +338,7 @@ static void use_serial(const void* dtb) {
     log_line("initd: cannot use a serial port (error -%u)", (unsigned)-err);
     return;
   }
-  use_shell(control);
+  add_console(control);
 }
 
 // Get what the boot loader was told to pass on, or NULL.
@@ -246,5 +377,6 @@ int main(void) {
   use_pci(dtb);
   mounts_arrange(boot_arguments(dtb));
   use_serial(dtb);
+  run_consoles();
   return 0;
 }
