@@ -4,7 +4,7 @@
 #   cmake -DBUILD_DIR=build/riscv64-debug -P tests/ext2/run.cmake
 find_program(QEMU NAMES qemu-system-riscv64 REQUIRED)
 find_program(PYTHON NAMES python3 python REQUIRED)
-set(TEST_IMAGE "${CMAKE_CURRENT_LIST_DIR}/test_image.py")
+set(TEST_IMAGE "${CMAKE_CURRENT_LIST_DIR}/../../ext2/test_image.py")
 set(images "${BUILD_DIR}/ext2-test")
 
 function(test_image)

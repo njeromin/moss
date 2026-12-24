@@ -141,7 +141,7 @@ static void test_time(void) {
   CHECK(wait.tv_sec == 0 && wait.tv_nsec == 100);
 }
 
-// The disk is that of tests/shell/test_shell.py, and this runs in its root.
+// The disk is that of tests/system/shell/test_shell.py, and this runs in its root.
 // Needs a disk which can be written to.
 static void test_names(void) {
   char text[10] = "";

@@ -6,7 +6,7 @@
 #include <program/console.h>
 #include <serial/client.h>
 
-// Program for tests/shell, which does what its first argument says.
+// Program for tests/system/shell, which does what its first argument says.
 
 static void print(const char* text) {
   serial_write(PROGRAM_SLOT_CONSOLE, text, strlen(text));

@@ -9,7 +9,7 @@
 #define DATA_SIZE (DATA_FRAMES * FRAME_SIZE)
 #define SECTOR_WORDS (BLK_SECTOR_SIZE / sizeof(uint32_t))
 
-// These match tests/boot/test_disk.py.
+// These match tests/system/boot/test_disk.py.
 #define MAGIC "OS TEST DISK v1"
 #define WRITE_SECTOR 1024
 #define WRITE_SECTORS 128

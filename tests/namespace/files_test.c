@@ -1,5 +1,8 @@
-// Build and run on the host:
-//   cc -Iuserspace/libs/libnamespace/include -Iuserspace/libs/libfsd/include -Icommon/include tests/namespace/files_test.c userspace/libs/libnamespace/src/*.c -o files_test && ./files_test
+/* Host test of the namespace files. Run from the repository root:
+ cc -std=gnu11 -Wall -Wextra -Iuserspace/libs/libnamespace/include -Iuserspace/libs/libfsd/include -Icommon/include \
+ tests/namespace/files_test.c userspace/libs/libnamespace/src/*.c -o /tmp/files_test \
+ && /tmp/files_test
+ */
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
