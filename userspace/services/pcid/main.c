@@ -32,7 +32,7 @@ static bool find_interrupt(struct pci_function at, uint32_t* line) {
 }
 
 // Report and configure a function. Returns whether it exists.
-static bool add_function(struct pci_function at, struct bar_window* window) {
+static bool add_function(struct pci_function at, struct bar_windows* windows) {
   uint32_t id = config_read(at, REG_ID);
   if ((id & 0xffff) == NO_DEVICE) {
     return false;
@@ -42,11 +42,11 @@ static bool add_function(struct pci_function at, struct bar_window* window) {
   if (HEADER_TYPE(config_read(at, REG_HEADER)) == HEADER_TYPE_DEVICE) {
     struct bars bars;
     uint32_t line;
-    bool placed = bars_assign(at, window, &bars);
+    bool placed = bars_assign(at, windows, &bars);
     bool has_interrupt = find_interrupt(at, &line);
     const struct driver* driver = driver_find(id);
     if (driver != NULL && placed && has_interrupt) {
-      driver_start(driver, at, window, &bars, line);
+      driver_start(driver, at, windows, &bars, line);
     } else if (driver != NULL) {
       log_line("pcid: %02x:%02x.%u cannot be used", at.bus, at.device,
                at.function);
@@ -68,15 +68,16 @@ static int map_config(size_t* size) {
   return err;
 }
 
-static int find_window(struct bar_window* window) {
+static int find_window(uint32_t slot, struct bar_window* window) {
+  *window = (struct bar_window){0};
   size_t address;
   size_t size;
-  int err = sys_memory_range_info(CAP_SLOT_PCI_MEMORY,
-                                  MEMORY_RANGE_DEVICE_ADDRESS, &address);
+  int err = sys_memory_range_info(slot, MEMORY_RANGE_DEVICE_ADDRESS, &address);
   if (err == SYS_OK) {
-    err = sys_memory_range_info(CAP_SLOT_PCI_MEMORY, MEMORY_RANGE_SIZE, &size);
+    err = sys_memory_range_info(slot, MEMORY_RANGE_SIZE, &size);
   }
   if (err == SYS_OK) {
+    window->slot = slot;
     window->start = address;
     window->next = address;
     window->end = address + size;
@@ -86,10 +87,16 @@ static int find_window(struct bar_window* window) {
 
 static int run(void) {
   size_t config_size;
-  struct bar_window window;
+  struct bar_windows windows;
   int err = map_config(&config_size);
   if (err == SYS_OK) {
-    err = find_window(&window);
+    err = find_window(CAP_SLOT_PCI_MEMORY, &windows.mem32);
+  }
+  if (err == SYS_OK) {
+    int high_err = find_window(CAP_SLOT_PCI_MEMORY64, &windows.mem64);
+    if (high_err != SYS_OK && high_err != SYS_ERR_INVALID_CAP) {
+      err = high_err;
+    }
   }
   size_t dtb_size;
   if (err == SYS_OK) {
@@ -113,7 +120,7 @@ static int run(void) {
   for (unsigned bus = 0; bus < config_size >> BUS_SHIFT; ++bus) {
     for (unsigned device = 0; device < DEVICES_PER_BUS; ++device) {
       struct pci_function at = {.bus = bus, .device = device};
-      if (!add_function(at, &window)) {
+      if (!add_function(at, &windows)) {
         continue;
       }
       ++count;
@@ -122,7 +129,7 @@ static int run(void) {
         continue;
       }
       for (at.function = 1; at.function < FUNCTIONS_PER_DEVICE; ++at.function) {
-        count += add_function(at, &window);
+        count += add_function(at, &windows);
       }
     }
   }

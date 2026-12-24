@@ -11,6 +11,9 @@
 
 // Reserve naturally aligned space of at least a page. size is a power of two.
 static bool allocate(struct bar_window* window, uint64_t size, uint64_t* out) {
+  if (window->slot == CAP_SLOT_NULL) {
+    return false;
+  }
   uint64_t alignment = size > FRAME_SIZE ? size : FRAME_SIZE;
   if (window->next > UINT64_MAX - (alignment - 1)) {
     return false;
@@ -24,7 +27,7 @@ static bool allocate(struct bar_window* window, uint64_t size, uint64_t* out) {
   return true;
 }
 
-bool bars_assign(struct pci_function at, struct bar_window* window,
+bool bars_assign(struct pci_function at, struct bar_windows* windows,
                  struct bars* bars) {
   *bars = (struct bars){0};
   // Sizing writes temporary addresses, which the device must not respond to.
@@ -60,12 +63,14 @@ bool bars_assign(struct pci_function at, struct bar_window* window,
 
     uint64_t size = ~mask + 1;
     uint64_t address = 0;
-    if (allocate(window, size, &address)) {
-      log_line("pcid: %02x:%02x.%u bar %u at 0x%08x, %u KiB", at.bus, at.device,
-               at.function, bar, (unsigned)address,
-               (unsigned)((size + 1023) / 1024));
+    bool in_high = is_64_bit && allocate(&windows->mem64, size, &address);
+    if (in_high || allocate(&windows->mem32, size, &address)) {
+      log_line("pcid: %02x:%02x.%u bar %u at 0x%08llx, %llu KiB", at.bus,
+               at.device, at.function, bar, (unsigned long long)address,
+               (unsigned long long)((size + 1023) / 1024));
       bars->address[bar] = address;
       bars->size[bar] = size;
+      bars->high[bar] = in_high;
       assigned = true;
     } else {
       log_line("pcid: %02x:%02x.%u bar %u does not fit", at.bus, at.device,

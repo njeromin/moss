@@ -253,6 +253,8 @@ enum syscall_error {
 #define CAP_SLOT_IRQ_LINES 9
 // The right to use the registers of any device which the kernel does not use
 #define CAP_SLOT_DEVICE_MEMORY 10
+// Memory range from which 64-bit PCI device registers (BARs) are allocated
+#define CAP_SLOT_PCI_MEMORY64 11
 
 // Special slot specifier to request the next free slot
 #define CAP_SLOT_ANY ((uint32_t)-1)

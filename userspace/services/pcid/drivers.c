@@ -51,7 +51,7 @@ static uint32_t requester_id(struct pci_function at) {
 }
 
 static int grant_device(const struct program* program, struct pci_function at,
-                        const struct bar_window* window,
+                        const struct bar_windows* windows,
                         const struct bars* bars, uint32_t interrupt_line) {
   uint32_t slot = CAP_SLOT_NULL;
   int err = sys_dma_context_create(CAP_SLOT_PCI_BRIDGE, requester_id(at), 64,
@@ -75,9 +75,11 @@ static int grant_device(const struct program* program, struct pci_function at,
     if (bars->size[i] == 0) {
       continue;
     }
+    const struct bar_window* window =
+        bars->high[i] ? &windows->mem64 : &windows->mem32;
     // Every BAR has whole pages to itself.
     size_t size = bars->size[i] > FRAME_SIZE ? bars->size[i] : FRAME_SIZE;
-    err = sys_memory_range_slice(CAP_SLOT_PCI_MEMORY,
+    err = sys_memory_range_slice(window->slot,
                                  bars->address[i] - window->start, size,
                                  CAP_SLOT_ANY, &slot);
     err = give(program, err, slot, PCI_DRIVER_SLOT_BAR0 + i);
@@ -86,7 +88,7 @@ static int grant_device(const struct program* program, struct pci_function at,
 }
 
 void driver_start(const struct driver* driver, struct pci_function at,
-                  const struct bar_window* window, const struct bars* bars,
+                  const struct bar_windows* windows, const struct bars* bars,
                   uint32_t interrupt_line) {
   uint32_t command = config_read(at, REG_COMMAND) & COMMAND_MASK;
   uint32_t client = CAP_SLOT_NULL;
@@ -99,7 +101,7 @@ void driver_start(const struct driver* driver, struct pci_function at,
                        DRIVER_MEMORY_LIMIT, &program);
   }
   if (err == SYS_OK) {
-    err = grant_device(&program, at, window, bars, interrupt_line);
+    err = grant_device(&program, at, windows, bars, interrupt_line);
     if (err == SYS_OK) {
       err = sys_channel_create(0, CAP_SLOT_ANY, CAP_SLOT_ANY, &client, &server);
       err = give(&program, err, server, PCI_DRIVER_SLOT_CLIENT);

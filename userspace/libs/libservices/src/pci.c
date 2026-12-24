@@ -40,6 +40,10 @@ static int grant_pcid(const struct program* pcid, const void* dtb) {
       return err;
     }
   }
+  int err = program_grant(pcid, CAP_SLOT_PCI_MEMORY64, CAP_SLOT_PCI_MEMORY64);
+  if (err != SYS_OK && err != SYS_ERR_INVALID_CAP) {
+    return err;
+  }
   return grant_pci_lines(pcid, dtb);
 }
 

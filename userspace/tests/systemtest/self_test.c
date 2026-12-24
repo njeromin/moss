@@ -330,6 +330,17 @@ int self_test(void) {
     }
     sys_cap_delete(inner);
     sys_cap_delete(outer);
+    size_t high_size;
+    size_t high_base;
+    if (sys_memory_range_info(CAP_SLOT_PCI_MEMORY64, MEMORY_RANGE_SIZE,
+                              &high_size) == SYS_OK &&
+        (high_size == 0 ||
+         sys_memory_range_info(CAP_SLOT_PCI_MEMORY64,
+                               MEMORY_RANGE_DEVICE_ADDRESS,
+                               &high_base) != SYS_OK ||
+         ((high_base | high_size) & (FRAME_SIZE - 1)) != 0)) {
+      return 30;
+    }
   }
 
   // Test 19: The address of ordinary memory is not revealed

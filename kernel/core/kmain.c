@@ -105,6 +105,7 @@ static void init_userspace(const struct device_discovery_info* discovery) {
   if (bridge != NULL) {
     grant_range(proc, CAP_SLOT_PCI_CONFIG, bridge->config, device_rights);
     grant_range(proc, CAP_SLOT_PCI_MEMORY, bridge->memory, device_rights);
+    grant_range(proc, CAP_SLOT_PCI_MEMORY64, bridge->memory64, device_rights);
     struct capability cap_bridge = {
         .type = CAP_TYPE_PCI_HOST_BRIDGE,
         .rights = device_rights,

@@ -17,6 +17,9 @@ struct pci_host_bridge {
   // Window for 32-bit memory BARs. BAR values equal CPU physical addresses. Has
   // size zero if there is none.
   struct memory_range memory;
+  // Window for 64-bit memory BARs. BAR values equal CPU physical addresses. Has
+  // size zero if there is none.
+  struct memory_range memory64;
 
   // For resolving which IOMMU a device is behind.
   const void* dtb;

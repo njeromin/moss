@@ -51,6 +51,9 @@ static bool read_windows(const struct fdt_device* device,
     if (space == PCI_SPACE_MEMORY_32 && bridge->memory.size == 0 &&
         window.phys == bus_address && memory_range_is_device(window)) {
       bridge->memory = window;
+    } else if (space == PCI_SPACE_MEMORY_64 && bridge->memory64.size == 0 &&
+               window.phys == bus_address && memory_range_is_device(window)) {
+      bridge->memory64 = window;
     }
   }
   return true;
