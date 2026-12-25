@@ -37,3 +37,7 @@ void arch_cpu_idle(void);
 
 // Abandon the current stack and run entry, which must not return, on another.
 _Noreturn void arch_cpu_run_on_stack(uintptr_t stack_top, void (*entry)(void));
+
+// Power off or reboot the machine (SYSTEM_RESET_*). Returns SYS_ERR_UNSUPPORTED if
+// the platform cannot do it, or SYS_ERR_INVALID_ARG for an unknown type.
+int arch_system_reset(uint32_t type);

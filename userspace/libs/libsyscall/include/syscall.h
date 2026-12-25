@@ -351,6 +351,11 @@ static inline int sys_clock_frequency(uint64_t* hertz) {
   return (int)res;
 }
 
+static inline int sys_system_reset(uint32_t power_slot, uint32_t type) {
+  return (int)_syscall2(SYSCALL_SYSTEM_RESET, (long)power_slot, (long)type,
+                        NULL);
+}
+
 static inline int sys_futex_wait(const uint32_t* word, uint32_t expected,
                                  uint64_t timeout_ns) {
   return (int)_syscall3(SYSCALL_FUTEX_WAIT, (long)word, (long)expected,

@@ -101,6 +101,9 @@ static void init_userspace(const struct device_discovery_info* discovery) {
                                    .rights = device_rights};
   cap_table_insert(&proc->capabilities, CAP_SLOT_DEVICE_MEMORY, &cap_devices,
                    NULL);
+  struct capability cap_power = {.type = CAP_TYPE_POWER,
+                                 .rights = CAP_RIGHT_WRITE};
+  cap_table_insert(&proc->capabilities, CAP_SLOT_POWER, &cap_power, NULL);
   const struct pci_host_bridge* bridge = pci_find_host_bridge(discovery);
   if (bridge != NULL) {
     grant_range(proc, CAP_SLOT_PCI_CONFIG, bridge->config, device_rights);

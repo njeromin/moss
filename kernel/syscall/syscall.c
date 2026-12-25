@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <arch/cpu.h>
 #include <arch/memory/layout.h>
 #include <arch/memory/paging.h>
 #include <arch/smp.h>
@@ -118,6 +119,19 @@ void syscall_handler(size_t syscall_num,
     case SYSCALL_CLOCK_FREQUENCY:
       {
         *ret1 = (trap_register_t)arch_timer_get_frequency();
+        break;
+      }
+
+    case SYSCALL_SYSTEM_RESET:
+      {
+        struct capability cap;
+        int err = cap_table_lookup(cnode, (cap_ptr_t)args[0], CAP_TYPE_POWER,
+                                   CAP_RIGHT_WRITE, &cap);
+        if (err != SYS_OK) {
+          *ret0 = (trap_register_t)err;
+        } else {
+          *ret0 = (trap_register_t)arch_system_reset((uint32_t)args[1]);
+        }
         break;
       }
 

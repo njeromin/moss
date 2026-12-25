@@ -2,6 +2,7 @@
 #include <arch/memory/paging.h>
 #include <arch/timer.h>
 #include <arch/trap.h>
+#include <common/syscall.h>
 #include <core/console.h>
 #include <core/panic.h>
 #include "sbi.h"
@@ -233,4 +234,24 @@ _Noreturn void arch_cpu_run_on_stack(uintptr_t stack_top, void (*entry)(void)) {
                    : "r"(stack_top), "r"(entry)
                    : "memory");
   __builtin_unreachable();
+}
+
+int arch_system_reset(uint32_t type) {
+  uint32_t sbi_type;
+  switch (type) {
+    case SYSTEM_RESET_SHUTDOWN:
+      sbi_type = SBI_SRST_RESET_TYPE_SHUTDOWN;
+      break;
+    case SYSTEM_RESET_REBOOT:
+      sbi_type = SBI_SRST_RESET_TYPE_COLD_REBOOT;
+      break;
+    case SYSTEM_RESET_WARM_REBOOT:
+      sbi_type = SBI_SRST_RESET_TYPE_WARM_REBOOT;
+      break;
+    default:
+      return SYS_ERR_INVALID_ARG;
+  }
+  struct sbi_ret ret = sbi_system_reset(sbi_type, SBI_SRST_RESET_REASON_NONE);
+  return ret.error == SBI_ERR_INVALID_PARAM ? SYS_ERR_INVALID_ARG
+                                            : SYS_ERR_UNSUPPORTED;
 }

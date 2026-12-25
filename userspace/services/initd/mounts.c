@@ -218,3 +218,13 @@ void mounts_open(struct program_startup* startup) {
     }
   }
 }
+
+void mounts_sync(void) {
+  for (size_t i = 0; i < filesystem_count; ++i) {
+    int status = fsd_client_sync(filesystems[i].channel);
+    if (status != FSD_SUCCESS) {
+      log_line("initd: cannot sync %s (error -%u)", filesystems[i].path,
+               (unsigned)-status);
+    }
+  }
+}

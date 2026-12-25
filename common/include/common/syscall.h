@@ -23,6 +23,12 @@
 // Get how often per second the counter behind that clock advances. On RISC-V, processes
 // can read it with rdtime.
 #define SYSCALL_CLOCK_FREQUENCY 0x06
+// Power off or reboot the machine. Needs a power capability with CAP_RIGHT_WRITE.
+// Does not return if it succeeds.
+#define SYSCALL_SYSTEM_RESET 0x07
+#define SYSTEM_RESET_SHUTDOWN 0
+#define SYSTEM_RESET_REBOOT 1
+#define SYSTEM_RESET_WARM_REBOOT 2
 
 // Memory & Address Space Syscalls
 // Create a process, which can use up to a limit of memory in bytes. It pays for what
@@ -255,6 +261,8 @@ enum syscall_error {
 #define CAP_SLOT_DEVICE_MEMORY 10
 // Memory range from which 64-bit PCI device registers (BARs) are allocated
 #define CAP_SLOT_PCI_MEMORY64 11
+// The right to power off or reboot the machine
+#define CAP_SLOT_POWER 12
 
 // Special slot specifier to request the next free slot
 #define CAP_SLOT_ANY ((uint32_t)-1)

@@ -19,3 +19,6 @@ bool mounts_doubtful(void);
 
 // Open a new connection to each filesystem for a program, as its namespace.
 void mounts_open(struct program_startup* startup);
+
+// Flush every mounted filesystem to disk.
+void mounts_sync(void);

@@ -211,6 +211,27 @@ static void do_clear(const char* const* arguments, size_t count) {
   console_print("\x1b[2J\x1b[H");
 }
 
+static void request_reset(uint32_t type) {
+  int err = sys_channel_write(PROGRAM_SLOT_STARTUP, &type, sizeof(type), NULL,
+                              0);
+  if (err != SYS_OK) {
+    complain(type == SYSTEM_RESET_SHUTDOWN ? "poweroff" : "reboot",
+             "cannot request system reset");
+  }
+}
+
+static void do_poweroff(const char* const* arguments, size_t count) {
+  (void)arguments;
+  (void)count;
+  request_reset(SYSTEM_RESET_SHUTDOWN);
+}
+
+static void do_reboot(const char* const* arguments, size_t count) {
+  (void)arguments;
+  (void)count;
+  request_reset(SYSTEM_RESET_REBOOT);
+}
+
 // Separate the last name of a full path from its directory. Returns NULL for the root.
 static char* split(char* path) {
   char* name = NULL;
@@ -443,6 +464,8 @@ static void do_help(const char* const* arguments, size_t count) {
       "cd [directory]  change the current directory\n"
       "pwd             show the current directory\n"
       "clear           clear the screen\n"
+      "poweroff        power off the machine\n"
+      "reboot          reboot the machine\n"
       "help            show this\n"
       "Anything else runs a program from /bin, or from any path with a slash.\n"
       "Ctrl-C stops a program or command. Ctrl-U clears the line.\n");
@@ -533,7 +556,8 @@ void commands_run(const char* const* arguments, size_t count) {
       {"cat", do_cat},     {"cd", do_cd}, {"clear", do_clear}, {"cp", do_cp},
       {"help", do_help},
       {"ls", do_ls},       {"mkdir", do_mkdir}, {"mv", do_mv},
-      {"pwd", do_pwd},     {"rm", do_rm}, {"rmdir", do_rmdir},
+      {"poweroff", do_poweroff}, {"pwd", do_pwd}, {"reboot", do_reboot},
+      {"rm", do_rm}, {"rmdir", do_rmdir},
   };
 
   for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {

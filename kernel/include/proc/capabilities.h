@@ -33,6 +33,7 @@ enum cap_type {
   CAP_TYPE_NOTIFICATION,
   CAP_TYPE_IRQ_RANGE,
   CAP_TYPE_IRQ,
+  CAP_TYPE_POWER,
 };
 
 struct capability {

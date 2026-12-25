@@ -233,8 +233,8 @@ static void launch_console_shell(const struct cpio_file* shell, uint32_t wake,
   }
   console->running = true;
   console->restart_at = 0;
-  err = sys_channel_bind(console->ended, SIGNAL_PEER_CLOSED, wake,
-                         ended_bit(index));
+  err = sys_channel_bind(console->ended, SIGNAL_READABLE | SIGNAL_PEER_CLOSED,
+                         wake, ended_bit(index));
   if (err != SYS_OK) {
     log_line("initd: cannot watch shell (error -%u)", (unsigned)-err);
     console->alive = false;
@@ -245,7 +245,40 @@ static void launch_console_shell(const struct cpio_file* shell, uint32_t wake,
   }
 }
 
-// Keep a shell running on every console for as long as its driver is alive.
+static void request_reset(uint32_t type) {
+  log_line("initd: %s",
+           type == SYSTEM_RESET_SHUTDOWN ? "powering off" : "rebooting");
+  mounts_sync();
+  int err = sys_system_reset(CAP_SLOT_POWER, type);
+  log_line("initd: system reset failed (error -%u)", (unsigned)-err);
+}
+
+static void check_shell_ended(size_t index, uint64_t now) {
+  struct console* console = &consoles[index];
+  if (!console->running) {
+    return;
+  }
+  uint32_t request = 0;
+  size_t size = 0;
+  size_t cap_count = 0;
+  int err = sys_channel_read(console->ended, &request, sizeof(request), &size,
+                             NULL, 0, &cap_count);
+  if (err == SYS_OK && size == sizeof(request) &&
+      (request == SYSTEM_RESET_SHUTDOWN || request == SYSTEM_RESET_REBOOT ||
+       request == SYSTEM_RESET_WARM_REBOOT)) {
+    request_reset(request);
+    return;
+  }
+  if (err != SYS_OK && err != SYS_ERR_WOULD_BLOCK) {
+    sys_cap_delete(console->ended);
+    console->ended = CAP_SLOT_NULL;
+    console->running = false;
+    log_line("initd: shell has stopped");
+    if (console->alive) {
+      console->restart_at = now + RESTART_DELAY_NS;
+    }
+  }
+}
 static void run_consoles(void) {
   if (console_count == 0) {
     return;
@@ -314,13 +347,7 @@ static void run_consoles(void) {
         }
       }
       if ((bits & ended_bit(i)) && console->running) {
-        sys_cap_delete(console->ended);
-        console->ended = CAP_SLOT_NULL;
-        console->running = false;
-        log_line("initd: shell has stopped");
-        if (console->alive) {
-          console->restart_at = now + RESTART_DELAY_NS;
-        }
+        check_shell_ended(i, now);
       }
     }
   }
