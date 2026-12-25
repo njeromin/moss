@@ -41,7 +41,7 @@ struct service_spec {
   char* name;
   char* program;
   enum service_device_kind device_kind;
-  char* device_match;  // Compatible string for SERVICE_DEVICE_DTB.
+  char* device_match;  // Compatible string for DTB, or "vvvv:dddd,..." for PCI drivers (NULL for pci bus enumerator).
   enum service_internal internal;
   struct service_string_list args;
   char* for_resource;

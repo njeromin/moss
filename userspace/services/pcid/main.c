@@ -44,12 +44,8 @@ static bool add_function(struct pci_function at, struct bar_windows* windows) {
     uint32_t line;
     bool placed = bars_assign(at, windows, &bars);
     bool has_interrupt = find_interrupt(at, &line);
-    const struct driver* driver = driver_find(id);
-    if (driver != NULL && placed && has_interrupt) {
-      driver_start(driver, at, windows, &bars, line);
-    } else if (driver != NULL) {
-      log_line("pcid: %02x:%02x.%u cannot be used", at.bus, at.device,
-               at.function);
+    if (placed && has_interrupt) {
+      device_announce(at, id, windows, &bars, line);
     }
   }
   return true;
@@ -105,9 +101,6 @@ static int run(void) {
   if (err == SYS_OK &&
       fdt_find_compatible(dtb, "pci-host-ecam-generic", &bridge) != 0) {
     err = SYS_ERR_NOT_FOUND;
-  }
-  if (err == SYS_OK) {
-    err = drivers_init();
   }
   if (err != SYS_OK) {
     log_line("pcid: cannot start (error -%u)", (unsigned)-err);

@@ -433,8 +433,11 @@ static void start_ready_services(void) {
           service_manager_mark_failed(&manager, service_index);
         }
       } else if (spec->device_kind == SERVICE_DEVICE_PCI) {
-        if (devices_start_pci(spec, &manager, wake_notification,
-                              WAKE_RESOURCE)) {
+        if (spec->device_match != NULL) {
+          // Matched and started by pcid from etc/services/*.service.
+          service_manager_mark_active(&manager, service_index);
+        } else if (devices_start_pci(spec, &manager, wake_notification,
+                                     WAKE_RESOURCE)) {
           service_manager_mark_active(&manager, service_index);
         } else {
           service_manager_mark_failed(&manager, service_index);

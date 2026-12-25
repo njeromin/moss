@@ -195,7 +195,9 @@ static void test_errors(void) {
   expect_error("badmem2", "program a\nmemory 8M 4M\n", 2,
                "larger than the limit");
   expect_error("baddev", "program a\ndevice usb\n", 2,
-               "pci or dtb:<compatible>");
+               "pci, pci:vvvv:dddd, or dtb:<compatible>");
+  expect_error("badpci1", "program a\ndevice pci:1af4\n", 2, "vvvv:dddd");
+  expect_error("badpci2", "program a\ndevice pci:1af4:1042,\n", 2, "vvvv:dddd");
   expect_error("baddtb", "program a\ndevice dtb:\n", 2, "compatible string");
   expect_error("badrestart", "program a\nrestart sometimes\n", 2,
                "never or always");

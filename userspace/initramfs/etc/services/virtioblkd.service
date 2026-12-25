@@ -1,0 +1,4 @@
+# Virtio block device driver.
+program   virtioblkd
+device    pci:1af4:1042,1af4:1001
+provides  block

@@ -1,0 +1,4 @@
+# Virtio console driver.
+program   virtioconsoled
+device    pci:1af4:1043,1af4:1003
+provides  console

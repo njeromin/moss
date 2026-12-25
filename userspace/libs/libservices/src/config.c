@@ -133,6 +133,63 @@ bool service_filename_to_name(const char* filename, char* out,
   return true;
 }
 
+static bool is_hex(char c) {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+         (c >= 'A' && c <= 'F');
+}
+
+static bool valid_pci_match(const char* s) {
+  if (s == NULL || s[0] == '\0') {
+    return false;
+  }
+  const char* p = s;
+  for (;;) {
+    for (int i = 0; i < 4; ++i) {
+      if (!is_hex(*p++)) {
+        return false;
+      }
+    }
+    if (*p++ != ':') {
+      return false;
+    }
+    for (int i = 0; i < 4; ++i) {
+      if (!is_hex(*p++)) {
+        return false;
+      }
+    }
+    if (*p == '\0') {
+      return true;
+    }
+    if (*p++ != ',') {
+      return false;
+    }
+  }
+}
+
+static const char* parse_device(const char* arg, struct service_spec* spec) {
+  if (strcmp(arg, "pci") == 0) {
+    spec->device_kind = SERVICE_DEVICE_PCI;
+    return NULL;
+  }
+  if (strncmp(arg, "pci:", 4) == 0) {
+    if (!valid_pci_match(arg + 4)) {
+      return "pci device match must be vvvv:dddd[,vvvv:dddd...]";
+    }
+    spec->device_kind = SERVICE_DEVICE_PCI;
+    spec->device_match = copy_string(arg + 4);
+    return spec->device_match != NULL ? NULL : "not enough memory";
+  }
+  if (strncmp(arg, "dtb:", 4) == 0) {
+    if (arg[4] == '\0') {
+      return "dtb device needs a compatible string";
+    }
+    spec->device_kind = SERVICE_DEVICE_DTB;
+    spec->device_match = copy_string(arg + 4);
+    return spec->device_match != NULL ? NULL : "not enough memory";
+  }
+  return "device must be pci, pci:vvvv:dddd, or dtb:<compatible>";
+}
+
 static bool valid_program(const char* program) {
   if (program == NULL || program[0] == '\0') {
     return false;
@@ -263,19 +320,7 @@ static const char* parse_directive(struct service_spec* spec, const char* key,
     if (spec->device_kind != SERVICE_DEVICE_NONE) {
       return "device is already set";
     }
-    if (strcmp(arg, "pci") == 0) {
-      spec->device_kind = SERVICE_DEVICE_PCI;
-      return NULL;
-    }
-    if (strncmp(arg, "dtb:", 4) == 0) {
-      if (arg[4] == '\0') {
-        return "dtb device needs a compatible string";
-      }
-      spec->device_kind = SERVICE_DEVICE_DTB;
-      spec->device_match = copy_string(arg + 4);
-      return spec->device_match != NULL ? NULL : "not enough memory";
-    }
-    return "device must be pci or dtb:<compatible>";
+    return parse_device(arg, spec);
   }
   if (strcmp(key, "internal") == 0) {
     if (!next_word(line, &arg) || !next_word(line, &extra)) {

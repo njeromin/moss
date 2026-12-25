@@ -4,7 +4,7 @@
 #include <syscall.h>
 #include <program/program.h>
 
-#define DRIVER_MEMORY_LIMIT (1024 * 1024)
+#define DRIVER_MEMORY_LIMIT MEMORY_UNLIMITED
 
 const char* clock_find(const void* dtb, struct fdt_device* device) {
   static const struct {

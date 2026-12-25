@@ -176,6 +176,18 @@ bool devices_start_dtb(const struct service_spec* spec,
   return false;
 }
 
+static const struct service_spec* find_pci_service(
+    const struct service_manager* manager, uint32_t pci_id) {
+  for (size_t i = 0; i < manager->service_count; ++i) {
+    const struct service_spec* s = &manager->services[i].spec;
+    if (!s->disabled && s->device_kind == SERVICE_DEVICE_PCI &&
+        s->device_match != NULL && pci_match_id(s->device_match, pci_id)) {
+      return s;
+    }
+  }
+  return NULL;
+}
+
 bool devices_start_pci(const struct service_spec* spec,
                        struct service_manager* manager, uint32_t wake,
                        uint64_t wake_bit) {
@@ -192,13 +204,46 @@ bool devices_start_pci(const struct service_spec* spec,
     }
     return false;
   }
-  struct pci_device device;
-  uint32_t channel;
-  while (pci_next_device(devices, &device, &channel)) {
-    if (device.kind == PCI_DEVICE_BLOCK) {
+  struct pci_device_request request;
+  uint32_t caps[CHANNEL_MAX_MESSAGE_CAPS];
+  size_t cap_count;
+  while (pci_next_request(devices, &request, caps, &cap_count)) {
+    const struct service_spec* driver_spec =
+        find_pci_service(manager, request.pci_id);
+    if (driver_spec == NULL) {
+      for (size_t i = 0; i < cap_count; ++i) {
+        sys_cap_delete(caps[i]);
+      }
+      pci_reply(devices, request.id, SYS_ERR_NOT_FOUND);
+      continue;
+    }
+    struct cpio_file binary;
+    if (!devices_find_program(driver_spec->program, &binary)) {
+      for (size_t i = 0; i < cap_count; ++i) {
+        sys_cap_delete(caps[i]);
+      }
+      pci_reply(devices, request.id, SYS_ERR_NOT_FOUND);
+      continue;
+    }
+    uint32_t channel = CAP_SLOT_NULL;
+    err = pci_start_driver(&request, caps, cap_count, &binary,
+                           driver_spec->memory_reserved,
+                           driver_spec->memory_limit, &channel);
+    pci_reply(devices, request.id, err);
+    if (err != SYS_OK) {
+      if (err == SYS_ERR_UNSUPPORTED) {
+        log_line("initd: %04x is not used, as no IOMMU isolates it",
+                 request.requester_id);
+      } else {
+        log_line("initd: cannot start %s for %04x (error -%u)",
+                 driver_spec->program, request.requester_id, (unsigned)-err);
+      }
+      continue;
+    }
+    if (service_string_list_contains(&driver_spec->provides, "block")) {
       use_disk(manager, channel);
-    } else if (device.kind == PCI_DEVICE_RNG) {
-      log_line("initd: found rng device (%04x)", device.requester_id);
+    } else if (service_string_list_contains(&driver_spec->provides, "rng")) {
+      log_line("initd: found rng device (%04x)", request.requester_id);
       if (service_manager_find_resource(manager, "rng") == NULL) {
         if (!service_manager_add_resource(manager, "rng", channel,
                                           SERVICE_RESOURCE_NONE, false, NULL)) {
@@ -207,8 +252,9 @@ bool devices_start_pci(const struct service_spec* spec,
       } else {
         sys_cap_delete(channel);
       }
-    } else if (device.kind == PCI_DEVICE_CONSOLE) {
-      log_line("initd: found console device (%04x)", device.requester_id);
+    } else if (service_string_list_contains(&driver_spec->provides,
+                                            "console")) {
+      log_line("initd: found console device (%04x)", request.requester_id);
       add_watched_resource(manager, "console", channel,
                            SERVICE_RESOURCE_CONNECTOR, wake, wake_bit);
     } else {

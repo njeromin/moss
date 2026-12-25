@@ -6,8 +6,8 @@
 #include <program/program.h>
 #include <serial/driver.h>
 
-#define DRIVER_MEMORY_RESERVED (256 * 1024)
-#define DRIVER_MEMORY_LIMIT (1024 * 1024)
+#define DRIVER_MEMORY_RESERVED 0
+#define DRIVER_MEMORY_LIMIT MEMORY_UNLIMITED
 
 static int create_range(uint64_t address, uint64_t size, uint32_t* slot) {
   return sys_device_range_create(CAP_SLOT_DEVICE_MEMORY, address, size,

@@ -121,13 +121,25 @@ static bool test_devices(const void* dtb, const struct cpio_file* pcid) {
     log_line("systemtest: cannot start pcid (error -%u)", (unsigned)-err);
     return err == SYS_ERR_NOT_FOUND;
   }
-  struct pci_device device;
-  uint32_t channel;
-  while (pci_next_device(devices, &device, &channel)) {
-    if (device.kind == PCI_DEVICE_BLOCK) {
-      test_disk(channel);
+  struct pci_device_request request;
+  uint32_t caps[CHANNEL_MAX_MESSAGE_CAPS];
+  size_t cap_count;
+  while (pci_next_request(devices, &request, caps, &cap_count)) {
+    struct cpio_file driver;
+    if ((request.pci_id == 0x10421af4 || request.pci_id == 0x10011af4) &&
+        find_program("virtioblkd", &driver)) {
+      uint32_t channel = CAP_SLOT_NULL;
+      err = pci_start_driver(&request, caps, cap_count, &driver, 0, 0,
+                             &channel);
+      pci_reply(devices, request.id, err);
+      if (err == SYS_OK) {
+        test_disk(channel);
+      }
     } else {
-      sys_cap_delete(channel);
+      for (size_t i = 0; i < cap_count; ++i) {
+        sys_cap_delete(caps[i]);
+      }
+      pci_reply(devices, request.id, SYS_ERR_NOT_FOUND);
     }
   }
   return true;

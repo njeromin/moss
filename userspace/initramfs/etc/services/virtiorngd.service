@@ -1,0 +1,4 @@
+# Virtio random number generator driver.
+program   virtiorngd
+device    pci:1af4:1044,1af4:1005
+provides  rng

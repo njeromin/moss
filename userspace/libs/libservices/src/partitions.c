@@ -3,8 +3,8 @@
 #include <syscall.h>
 #include <program/program.h>
 
-#define PARTD_MEMORY_RESERVED (512 * 1024)
-#define PARTD_MEMORY_LIMIT (4 * 1024 * 1024)
+#define PARTD_MEMORY_RESERVED 0
+#define PARTD_MEMORY_LIMIT MEMORY_UNLIMITED
 
 // Takes over both channels, even if it fails.
 static int start(uint32_t disk, uint32_t announcements,

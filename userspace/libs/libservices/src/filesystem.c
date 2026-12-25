@@ -7,9 +7,8 @@
 #include <fsd/daemon.h>
 #include <program/program.h>
 
-// ext2d uses about 400 KiB with one client.
-#define DRIVER_MEMORY_RESERVED (1024 * 1024)
-#define DRIVER_MEMORY_LIMIT (16 * 1024 * 1024)
+#define DRIVER_MEMORY_RESERVED 0
+#define DRIVER_MEMORY_LIMIT MEMORY_UNLIMITED
 
 // Enough for the table below. Disks with larger blocks are not supported.
 #define START_SIZE FRAME_SIZE
