@@ -662,6 +662,93 @@ static int test_delete_while_waiting(void) {
   return 0;
 }
 
+// Failing to grow the capability table on read leaves the message and its
+// capabilities queued instead of silently dropping them.
+static int test_receive_caps_oom(void) {
+  uint32_t a;
+  uint32_t b;
+  uint32_t filler;
+  uint32_t holder = CAP_SLOT_NULL;
+  uint32_t fillers[64];
+  size_t filler_count = 0;
+  if (!create_channel(&end, &peer) || !create_channel(&a, &b) ||
+      sys_notification_create(CAP_SLOT_ANY, &filler) != SYS_OK ||
+      sys_channel_write(peer, NULL, 0, &b, 1) != SYS_OK) {
+    return 31;
+  }
+
+  // Reserve all remaining memory so allocating a capability block fails.
+  size_t avail = 0;
+  if (sys_vspace_info(CAP_SLOT_VSPACE, VSPACE_MEMORY_AVAILABLE, &avail) !=
+      SYS_OK) {
+    return 32;
+  }
+  size_t reserved = (avail & ~(size_t)(FRAME_SIZE - 1)) + FRAME_SIZE;
+  while (reserved >= 16 * FRAME_SIZE) {
+    if (sys_vspace_create(reserved, MEMORY_UNLIMITED, CAP_SLOT_ANY, &holder) ==
+        SYS_OK) {
+      break;
+    }
+    reserved -= FRAME_SIZE;
+  }
+  if (holder == CAP_SLOT_NULL) {
+    return 32;
+  }
+
+  // Fill every inline slot until growing the table fails with SYS_ERR_NO_MEM.
+  int err = SYS_OK;
+  while (filler_count < 64) {
+    uint32_t slot;
+    err = sys_cap_copy(filler, CAP_SLOT_CNODE, CAP_SLOT_ANY, 0, &slot);
+    if (err != SYS_OK) {
+      break;
+    }
+    fillers[filler_count++] = slot;
+  }
+  int result = 0;
+  uint32_t received = CAP_SLOT_NULL;
+  uint32_t observed = 0;
+  if (err != SYS_ERR_NO_MEM) {
+    result = 33;
+  } else {
+    size_t length = 0;
+    size_t count = 0;
+    // Reading fails with NO_MEM while leaving the message and capability intact.
+    if (sys_channel_read(end, NULL, 0, &length, &received, 1, &count) !=
+            SYS_ERR_NO_MEM ||
+        received != CAP_SLOT_NULL ||
+        sys_object_wait_one(a, SIGNAL_PEER_CLOSED, 0, &observed) !=
+            SYS_ERR_TIMED_OUT ||
+        sys_object_wait_one(end, SIGNAL_READABLE, 0, &observed) != SYS_OK) {
+      result = 34;
+    } else if (filler_count == 0 ||
+               sys_cap_delete(fillers[--filler_count]) != SYS_OK ||
+               sys_channel_read(end, NULL, 0, &length, &received, 1, &count) !=
+                   SYS_OK ||
+               count != 1 || received == CAP_SLOT_NULL) {
+      result = 35;
+    }
+  }
+
+  for (size_t i = 0; i < filler_count; ++i) {
+    sys_cap_delete(fillers[i]);
+  }
+  sys_vspace_destroy(holder);
+  if (result == 0 &&
+      (sys_channel_write(received, NULL, 0, NULL, 0) != SYS_OK ||
+       sys_object_wait_one(a, SIGNAL_READABLE, 0, &observed) != SYS_OK)) {
+    result = 36;
+  }
+  if (received != CAP_SLOT_NULL) {
+    sys_cap_delete(received);
+  }
+  sys_cap_delete(filler);
+  sys_cap_delete(a);
+  sys_cap_delete(end);
+  sys_cap_delete(peer);
+  return result;
+}
+
 int ipc_test(void) {
   size_t used_before = memory_used(CAP_SLOT_VSPACE);
   int (*const tests[])(void) = {
@@ -676,6 +763,7 @@ int ipc_test(void) {
       test_call_failures,
       test_nested_channels,
       test_delete_while_waiting,
+      test_receive_caps_oom,
   };
   for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); ++i) {
     int failed_step = tests[i]();

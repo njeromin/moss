@@ -226,42 +226,47 @@ static void discard_message(struct channel_message* msg) {
   free_message(msg);
 }
 
-void channel_receive_caps(struct process* proc, const struct capability* caps,
-                          size_t count, virt_addr_t user_slots) {
-  cap_ptr_t slots[CHANNEL_MAX_MESSAGE_CAPS] = {0};
-  for (size_t i = 0; i < count; ++i) {
-    if (caps[i].type == CAP_TYPE_CHANNEL) {
-      channel_endpoint_detach(caps[i].object);
-    }
-    if (cap_table_insert(&proc->capabilities, CAP_SLOT_ANY, &caps[i],
-                         &slots[i]) != SYS_OK) {
-      cap_release(&caps[i]);
-    }
-  }
-  // Only fails if another thread has just unmapped it.
-  copy_to_user(&proc->memory_space, user_slots, slots,
-               count * sizeof(slots[0]));
-}
-
 // Hand a reply straight to the task which called, and let it continue. It has been
 // claimed, so it cannot run or exit meanwhile.
 static void deliver_reply(struct task* task, struct channel_message* msg) {
   const struct channel_call* call = &task->call;
   struct process* proc = task->process;
   uint64_t sizes = msg->num_bytes | ((uint64_t)msg->num_caps << 32);
+  cap_ptr_t slots[CHANNEL_MAX_MESSAGE_CAPS] = {0};
+  size_t reserved = 0;
   int result = SYS_OK;
   if (msg->num_bytes > call->reply_capacity ||
       msg->num_caps > call->reply_cap_capacity) {
     result = SYS_ERR_BUFFER_TOO_SMALL;
-  } else if (!copy_to_user(&proc->memory_space, (virt_addr_t)call->reply,
-                           msg->data, msg->num_bytes)) {
+  } else if (msg->num_caps != 0) {
+    result = cap_table_reserve(&proc->capabilities, msg->num_caps, slots);
+    if (result == SYS_OK) {
+      reserved = msg->num_caps;
+    }
+  }
+  if (result == SYS_OK &&
+      (!copy_to_user(&proc->memory_space, (virt_addr_t)call->reply, msg->data,
+                     msg->num_bytes) ||
+       (reserved != 0 &&
+        !copy_to_user(&proc->memory_space, (virt_addr_t)call->reply_caps, slots,
+                      reserved * sizeof(slots[0]))))) {
     result = SYS_ERR_INVALID_ARG;
   }
+  if (result == SYS_OK && reserved != 0) {
+    for (size_t i = 0; i < reserved; ++i) {
+      if (msg->caps[i].type == CAP_TYPE_CHANNEL) {
+        channel_endpoint_detach(msg->caps[i].object);
+      }
+    }
+    result = cap_table_commit(&proc->capabilities, slots, msg->caps, reserved);
+    reserved = 0;
+  }
   if (result == SYS_OK) {
-    channel_receive_caps(proc, msg->caps, msg->num_caps,
-                         (virt_addr_t)call->reply_caps);
     free_message(msg);
   } else {
+    if (reserved != 0) {
+      cap_table_unreserve(&proc->capabilities, slots, reserved);
+    }
     discard_message(msg);
   }
   wait_resume(task, result, sizes);
@@ -354,50 +359,93 @@ int channel_call(struct channel_endpoint* ep, struct task* task,
   return result;
 }
 
-int channel_read(struct channel_endpoint* ep, struct user_space* space,
+int channel_read(struct channel_endpoint* ep, struct process* proc,
                  virt_addr_t user_buf, size_t max_buf_len,
-                 size_t* out_actual_len, struct capability* out_caps,
+                 size_t* out_actual_len, virt_addr_t user_caps_out,
                  size_t max_caps, size_t* out_actual_caps) {
-  if (ep == NULL || out_actual_len == NULL || out_actual_caps == NULL ||
-      (max_caps > 0 && out_caps == NULL)) {
+  if (ep == NULL || proc == NULL || out_actual_len == NULL ||
+      out_actual_caps == NULL) {
     return SYS_ERR_INVALID_ARG;
   }
 
   struct channel* channel = ep->channel;
   struct channel_endpoint* peer = peer_of(ep);
-  bool irq = spin_lock_irqsave(&channel->lock);
-  struct channel_message* msg = ep->msg_head;
-  if (msg == NULL) {
-    int result = is_open(peer) ? SYS_ERR_WOULD_BLOCK : SYS_ERR_PEER_CLOSED;
+  cap_ptr_t reserved_slots[CHANNEL_MAX_MESSAGE_CAPS];
+  size_t reserved = 0;
+  int result = SYS_OK;
+
+  for (;;) {
+    bool irq = spin_lock_irqsave(&channel->lock);
+    struct channel_message* msg = ep->msg_head;
+    if (msg == NULL) {
+      result = is_open(peer) ? SYS_ERR_WOULD_BLOCK : SYS_ERR_PEER_CLOSED;
+      spin_unlock_irqrestore(&channel->lock, irq);
+      break;
+    }
+    *out_actual_len = msg->num_bytes;
+    *out_actual_caps = msg->num_caps;
+    if (msg->num_bytes > max_buf_len || msg->num_caps > max_caps) {
+      result = SYS_ERR_BUFFER_TOO_SMALL;
+      spin_unlock_irqrestore(&channel->lock, irq);
+      break;
+    }
+    size_t needed = msg->num_caps;
+    if (needed > reserved) {
+      // Reserve slots without holding channel->lock (table->lock precedes it).
+      spin_unlock_irqrestore(&channel->lock, irq);
+      result = cap_table_reserve(&proc->capabilities, needed - reserved,
+                                 reserved_slots + reserved);
+      if (result != SYS_OK) {
+        break;
+      }
+      reserved = needed;
+      continue;
+    }
+    if (!copy_to_user(&proc->memory_space, user_buf, msg->data,
+                      msg->num_bytes) ||
+        (needed != 0 &&
+         !copy_to_user(&proc->memory_space, user_caps_out, reserved_slots,
+                       needed * sizeof(reserved_slots[0])))) {
+      result = SYS_ERR_INVALID_ARG;
+      spin_unlock_irqrestore(&channel->lock, irq);
+      break;
+    }
+
+    ep->msg_head = msg->next;
+    if (ep->msg_head == NULL) {
+      ep->msg_tail = NULL;
+      ep->signals &= ~SIGNAL_READABLE;
+    }
+    if (ep->message_count-- == CHANNEL_MAX_QUEUE_DEPTH && is_open(peer)) {
+      raise_signals(peer, SIGNAL_WRITABLE);
+    }
     spin_unlock_irqrestore(&channel->lock, irq);
-    return result;
-  }
-  *out_actual_len = msg->num_bytes;
-  *out_actual_caps = msg->num_caps;
-  if (msg->num_bytes > max_buf_len || msg->num_caps > max_caps) {
-    spin_unlock_irqrestore(&channel->lock, irq);
-    return SYS_ERR_BUFFER_TOO_SMALL;
-  }
-  if (!copy_to_user(space, user_buf, msg->data, msg->num_bytes)) {
-    spin_unlock_irqrestore(&channel->lock, irq);
-    return SYS_ERR_INVALID_ARG;
+
+    if (reserved > needed) {
+      cap_table_unreserve(&proc->capabilities, reserved_slots + needed,
+                          reserved - needed);
+    }
+    if (needed != 0) {
+      for (size_t i = 0; i < needed; ++i) {
+        if (msg->caps[i].type == CAP_TYPE_CHANNEL) {
+          channel_endpoint_detach(msg->caps[i].object);
+        }
+      }
+      result = cap_table_commit(&proc->capabilities, reserved_slots, msg->caps,
+                                needed);
+      if (result != SYS_OK) {
+        discard_message(msg);
+        return result;
+      }
+    }
+    free_message(msg);
+    return SYS_OK;
   }
 
-  ep->msg_head = msg->next;
-  if (ep->msg_head == NULL) {
-    ep->msg_tail = NULL;
-    ep->signals &= ~SIGNAL_READABLE;
+  if (reserved != 0) {
+    cap_table_unreserve(&proc->capabilities, reserved_slots, reserved);
   }
-  if (ep->message_count-- == CHANNEL_MAX_QUEUE_DEPTH && is_open(peer)) {
-    raise_signals(peer, SIGNAL_WRITABLE);
-  }
-  spin_unlock_irqrestore(&channel->lock, irq);
-
-  for (size_t i = 0; i < msg->num_caps; i++) {
-    out_caps[i] = msg->caps[i];
-  }
-  free_message(msg);
-  return SYS_OK;
+  return result;
 }
 
 int channel_wait_one(struct channel_endpoint* ep, uint32_t interested_signals,

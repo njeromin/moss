@@ -191,6 +191,67 @@ static void take(size_t slot) {
   assert(pages == blocks);
 }
 
+static void test_reserve(void) {
+  cap_table_init(&process.capabilities);
+  page_limit = 1;
+
+  // Fill all first_slots (1..63) and all but two slots of block 0.
+  cap_ptr_t held[CAP_TABLE_FIRST_SLOTS + CAP_BLOCK_SLOTS];
+  size_t held_count = 0;
+  for (size_t i = 0; i < CAP_TABLE_FIRST_SLOTS - 1 + CAP_BLOCK_SLOTS - 2; ++i) {
+    struct capability cap = new_cap();
+    assert(cap_table_insert(&process.capabilities, CAP_SLOT_ANY, &cap,
+                            &held[held_count++]) == SYS_OK);
+  }
+  assert(pages == 1);
+
+  // Reserving 3 slots needs a second block, which fails with NO_MEM and must
+  // roll back the 2 slots it took from block 0.
+  cap_ptr_t slots[4] = {0};
+  assert(cap_table_reserve(&process.capabilities, 3, slots) == SYS_ERR_NO_MEM);
+  assert(pages == 1);
+
+  // Reserving 2 slots succeeds, hides them from lookup/take/insert, and
+  // unreserving returns them cleanly.
+  assert(cap_table_reserve(&process.capabilities, 2, slots) == SYS_OK);
+  struct capability out;
+  struct capability probe = new_cap();
+  for (size_t i = 0; i < 2; ++i) {
+    assert(cap_table_lookup(&process.capabilities, slots[i], CAP_TYPE_NONE, 0,
+                            &out) == SYS_ERR_INVALID_CAP);
+    assert(cap_table_take(&process.capabilities, slots[i], CAP_TYPE_NONE, 0,
+                          &out) == SYS_ERR_INVALID_CAP);
+    assert(cap_table_insert(&process.capabilities, slots[i], &probe, NULL) ==
+           SYS_ERR_ALREADY_MAPPED);
+  }
+  --references;
+  cap_table_unreserve(&process.capabilities, slots, 2);
+
+  // Reserving and committing populates the exact reserved slots.
+  assert(cap_table_reserve(&process.capabilities, 2, slots) == SYS_OK);
+  struct capability caps[2] = {new_cap(), new_cap()};
+  assert(cap_table_commit(&process.capabilities, slots, caps, 2) == SYS_OK);
+  for (size_t i = 0; i < 2; ++i) {
+    assert(cap_table_take(&process.capabilities, slots[i],
+                          CAP_TYPE_NOTIFICATION, 0, &out) == SYS_OK);
+    assert(out.badge == caps[i].badge);
+    cap_release(&out);
+  }
+
+  // Destroying a table while slots are reserved in a block lets commit fail
+  // cleanly and free the block without leaking references or pages.
+  assert(cap_table_reserve(&process.capabilities, 2, slots) == SYS_OK);
+  cap_table_destroy(&process.capabilities);
+  assert(references == 0 && pages == 1);
+  caps[0] = new_cap();
+  caps[1] = new_cap();
+  assert(cap_table_commit(&process.capabilities, slots, caps, 2) ==
+         SYS_ERR_INVALID_CAP);
+  cap_release(&caps[0]);
+  cap_release(&caps[1]);
+  assert(references == 0 && pages == 0);
+}
+
 int main(void) {
   cap_table_init(&process.capabilities);
   // What follows the table must not be taken for a block.
@@ -237,6 +298,8 @@ int main(void) {
   struct capability cap = new_cap();
   assert(cap_table_insert(&process.capabilities, CAP_SLOT_ANY, &cap, NULL) ==
          SYS_ERR_INVALID_CAP);
+  --references;
+  test_reserve();
   puts("capability table tests passed");
   return 0;
 }

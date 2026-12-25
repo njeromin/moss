@@ -245,6 +245,7 @@ static int access_slot(struct capability_table* table, cap_ptr_t slot,
   struct capability* entry = find_slot(table, slot);
   int result = SYS_OK;
   if (entry == NULL || entry->type == CAP_TYPE_NONE ||
+      entry->type == CAP_TYPE_RESERVED ||
       (expected_type != CAP_TYPE_NONE && entry->type != expected_type)) {
     result = SYS_ERR_INVALID_CAP;
   } else if ((entry->rights & required_rights) != required_rights) {
@@ -347,6 +348,97 @@ int cap_table_insert(struct capability_table* table, cap_ptr_t slot,
   spin_unlock_irqrestore(&table->lock, irq);
   if (release_process) {
     process_release(process_from_capabilities(table));
+  }
+  return SYS_OK;
+}
+
+int cap_table_reserve(struct capability_table* table, size_t count,
+                      cap_ptr_t* out_slots) {
+  if (table == NULL || (count != 0 && out_slots == NULL)) {
+    return SYS_ERR_INVALID_ARG;
+  }
+  if (count == 0) {
+    return SYS_OK;
+  }
+
+  bool irq = spin_lock_irqsave(&table->lock);
+  if (table->closed) {
+    spin_unlock_irqrestore(&table->lock, irq);
+    return SYS_ERR_INVALID_CAP;
+  }
+
+  const struct capability reserved = {.type = CAP_TYPE_RESERVED};
+  size_t done = 0;
+  int result = SYS_OK;
+  while (done < count) {
+    cap_ptr_t slot;
+    result = pick_slot(table, &slot);
+    if (result != SYS_OK) {
+      break;
+    }
+    fill_slot(table, slot, &reserved);
+    out_slots[done++] = slot;
+  }
+  if (result != SYS_OK) {
+    while (done != 0) {
+      empty_slot(table, out_slots[--done]);
+    }
+  }
+  spin_unlock_irqrestore(&table->lock, irq);
+  return result;
+}
+
+void cap_table_unreserve(struct capability_table* table,
+                         const cap_ptr_t* slots, size_t count) {
+  if (table == NULL || slots == NULL || count == 0) {
+    return;
+  }
+  bool irq = spin_lock_irqsave(&table->lock);
+  for (size_t i = 0; i < count; ++i) {
+    const struct capability* entry = find_slot(table, slots[i]);
+    if (entry != NULL && entry->type == CAP_TYPE_RESERVED) {
+      empty_slot(table, slots[i]);
+    }
+  }
+  spin_unlock_irqrestore(&table->lock, irq);
+}
+
+int cap_table_commit(struct capability_table* table, const cap_ptr_t* slots,
+                     const struct capability* caps, size_t count) {
+  if (table == NULL || (count != 0 && (slots == NULL || caps == NULL))) {
+    return SYS_ERR_INVALID_ARG;
+  }
+  if (count == 0) {
+    return SYS_OK;
+  }
+
+  bool irq = spin_lock_irqsave(&table->lock);
+  if (table->closed) {
+    for (size_t i = 0; i < count; ++i) {
+      const struct capability* entry = find_slot(table, slots[i]);
+      if (entry != NULL && entry->type == CAP_TYPE_RESERVED) {
+        empty_slot(table, slots[i]);
+      }
+    }
+    spin_unlock_irqrestore(&table->lock, irq);
+    return SYS_ERR_INVALID_CAP;
+  }
+
+  size_t release_process = 0;
+  for (size_t i = 0; i < count; ++i) {
+    *find_slot(table, slots[i]) = caps[i];
+    if (own_slot_added(table, &caps[i])) {
+      ++release_process;
+    }
+  }
+  spin_unlock_irqrestore(&table->lock, irq);
+
+  if (release_process != 0) {
+    struct process* proc = process_from_capabilities(table);
+    while (release_process != 0) {
+      process_release(proc);
+      --release_process;
+    }
   }
   return SYS_OK;
 }

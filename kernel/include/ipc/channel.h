@@ -87,16 +87,11 @@ int channel_call(struct channel_endpoint* ep, struct task* task,
                  const struct channel_call* call, struct capability* caps,
                  uint64_t timeout_ns);
 
-// Put received capabilities in a process's table, and their slots at an address in
-// its memory. Those which do not fit in the table are lost.
-void channel_receive_caps(struct process* proc, const struct capability* caps,
-                          size_t count, virt_addr_t user_slots);
-
-// Read message and retrieve transferred capabilities. The buffer is at an address
-// in the given space. The message stays queued if this fails.
-int channel_read(struct channel_endpoint* ep, struct user_space* space,
+// Read a message and place any received capabilities in proc's table, writing
+// their slots to user_caps_out. The message stays queued if this fails.
+int channel_read(struct channel_endpoint* ep, struct process* proc,
                  virt_addr_t user_buf, size_t max_buf_len,
-                 size_t* out_actual_len, struct capability* out_caps,
+                 size_t* out_actual_len, virt_addr_t user_caps_out,
                  size_t max_caps, size_t* out_actual_caps);
 
 // Wait for signals on an endpoint. If it returns, the caller still owns its
