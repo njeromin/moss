@@ -1,0 +1,12 @@
+Place <name>.service files here to start extra services once the root disk is
+mounted, or to override or disable services from the initramfs (such as
+shell.service). Files without the .service suffix are ignored.
+
+Example (/etc/services/hello.service):
+  program   /bin/hello
+  after     mounts
+  uses      console clock mounts
+  restart   never
+
+To disable a service from the initramfs (/etc/services/shell.service):
+  disabled

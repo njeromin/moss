@@ -37,6 +37,8 @@ host_test(pci_bars tests/pci/bars_test.c)
 host_test(cap_table tests/proc/cap_table_test.c)
 host_test(startup tests/program/startup_test.c)
 host_test(ns16550d tests/serial/ns16550d_test.c)
+host_test(services_config tests/services/config_test.c)
+host_test(services_manager tests/services/manager_test.c)
 host_test(shell_text tests/shell/text_test.c)
 
 host_test(memory_budget tests/memory/budget_test.c)

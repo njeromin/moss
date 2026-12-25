@@ -1,0 +1,7 @@
+# Interactive shell on every discovered console.
+program   shell
+for       console
+after     mounts console
+uses      console clock rng mounts power
+memory    4M
+restart   always

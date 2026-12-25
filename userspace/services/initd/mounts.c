@@ -205,6 +205,55 @@ bool mounts_doubtful(void) {
   return doubtful;
 }
 
+bool mounts_has_root(void) {
+  return find_path("/") != NULL;
+}
+
+int mounts_open_root_dir(const char* path, uint32_t* out_channel) {
+  struct filesystem* root = find_path("/");
+  if (root == NULL) {
+    return FSD_ERR_NOT_FOUND;
+  }
+  return fsd_client_open(root->channel, path, FSD_OPEN_DIRECTORY, out_channel,
+                         NULL);
+}
+
+int mounts_read_file(const char* path, size_t max_size, void** out_data,
+                     size_t* out_size) {
+  struct filesystem* root = find_path("/");
+  if (root == NULL) {
+    return FSD_ERR_NOT_FOUND;
+  }
+  uint32_t channel;
+  struct fsd_attr attr;
+  int status =
+      fsd_client_open(root->channel, path, FSD_OPEN_READ, &channel, &attr);
+  if (status != FSD_SUCCESS) {
+    return status;
+  }
+  char* data = NULL;
+  if (attr.type == FSD_NODE_DIR) {
+    status = FSD_ERR_IS_DIR;
+  } else if (attr.size > max_size) {
+    status = FSD_ERR_TOO_LARGE;
+  } else if ((data = malloc(attr.size + 1)) == NULL) {
+    status = FSD_ERR_NO_SPACE;
+  } else {
+    status = read_all(channel, data, attr.size);
+  }
+  fsd_client_close(channel);
+  if (status != FSD_SUCCESS) {
+    free(data);
+    return status;
+  }
+  data[attr.size] = '\0';
+  *out_data = data;
+  if (out_size != NULL) {
+    *out_size = attr.size;
+  }
+  return FSD_SUCCESS;
+}
+
 void mounts_open(struct program_startup* startup) {
   for (size_t i = 0; i < filesystem_count; ++i) {
     struct namespace_entry* entry = &startup->entries[startup->entry_count];

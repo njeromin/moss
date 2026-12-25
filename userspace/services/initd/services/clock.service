@@ -1,0 +1,4 @@
+# Real-time clock driver.
+program   goldfishrtcd
+device    dtb:google,goldfish-rtc
+provides  clock

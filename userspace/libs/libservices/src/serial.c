@@ -65,12 +65,10 @@ static int grant_driver(const struct program* program,
   return err == SYS_OK ? give_control(program, &setup, control) : err;
 }
 
-int serial_start(const void* dtb, const struct cpio_file* driver,
-                 uint32_t* control) {
-  struct fdt_device device;
+int serial_start_device(const struct fdt_device* device,
+                        const struct cpio_file* driver, uint32_t* control) {
   uint32_t line;
-  if (fdt_find_device(dtb, "ns16550a", &device) != 0 ||
-      fdt_device_interrupt(&device, &line) != 0) {
+  if (fdt_device_interrupt(device, &line) != 0) {
     return SYS_ERR_NOT_FOUND;
   }
   struct program program;
@@ -79,7 +77,7 @@ int serial_start(const void* dtb, const struct cpio_file* driver,
   if (err != SYS_OK) {
     return err;
   }
-  err = grant_driver(&program, &device, line, control);
+  err = grant_driver(&program, device, line, control);
   if (err != SYS_OK) {
     program_destroy(&program);
     return err;
@@ -89,6 +87,15 @@ int serial_start(const void* dtb, const struct cpio_file* driver,
     sys_cap_delete(*control);
   }
   return err;
+}
+
+int serial_start(const void* dtb, const struct cpio_file* driver,
+                 uint32_t* control) {
+  struct fdt_device device;
+  if (fdt_find_device(dtb, "ns16550a", &device) != 0) {
+    return SYS_ERR_NOT_FOUND;
+  }
+  return serial_start_device(&device, driver, control);
 }
 
 int serial_connect(uint32_t control, uint32_t* channel) {

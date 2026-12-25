@@ -82,36 +82,45 @@ endif()
 set(INITRAMFS_ARCHIVE "${PROJECT_BINARY_DIR}/initramfs.cpio" CACHE FILEPATH
     "Path to generated initramfs CPIO archive")
 
-# Package programs into a CPIO newc archive. Each is a target, or name=target to
-# give it another name in the archive.
+# Package programs and files into a CPIO newc archive. Each entry is a target,
+# or name=target / name=path to give it another path in the archive.
 function(add_initramfs output)
     set(entries)
-    set(targets)
-    foreach(program IN LISTS ARGN)
-        string(REGEX MATCH "^([^=]+)=(.+)$" renamed "${program}")
+    set(deps)
+    foreach(item IN LISTS ARGN)
+        string(REGEX MATCH "^([^=]+)=(.+)$" renamed "${item}")
         if(renamed)
             set(name "${CMAKE_MATCH_1}")
-            set(target "${CMAKE_MATCH_2}")
+            set(source "${CMAKE_MATCH_2}")
         else()
-            set(name "${program}")
-            set(target "${program}")
+            set(name "${item}")
+            set(source "${item}")
         endif()
-        list(APPEND entries "--entry" "$<TARGET_FILE:${target}>:${name}")
-        list(APPEND targets "${target}")
+        if(TARGET "${source}")
+            list(APPEND entries "--entry" "$<TARGET_FILE:${source}>:${name}")
+        else()
+            list(APPEND entries "--entry" "${source}:${name}")
+        endif()
+        list(APPEND deps "${source}")
     endforeach()
     add_custom_command(
         OUTPUT "${output}"
         COMMAND "${PYTHON}" "${PROJECT_SOURCE_DIR}/cmake/create_cpio.py"
             --output "${output}"
             ${entries}
-        DEPENDS ${targets} "${PROJECT_SOURCE_DIR}/cmake/create_cpio.py"
+        DEPENDS ${deps} "${PROJECT_SOURCE_DIR}/cmake/create_cpio.py"
         COMMENT "Generating CPIO newc initramfs archive (${output})"
         VERBATIM
     )
 endfunction()
 
 set(SERVICES ext2d fatd goldfishrtcd ns16550d partd pcid virtioblkd virtioconsoled virtiorngd)
-add_initramfs("${INITRAMFS_ARCHIVE}" initd shell ${SERVICES})
+set(INIT_SERVICE_FILES)
+foreach(service_name IN ITEMS clock pci mounts serial shell)
+    list(APPEND INIT_SERVICE_FILES
+        "etc/services/${service_name}.service=${CMAKE_CURRENT_SOURCE_DIR}/services/initd/services/${service_name}.service")
+endforeach()
+add_initramfs("${INITRAMFS_ARCHIVE}" initd shell ${SERVICES} ${INIT_SERVICE_FILES})
 # The kernel starts whatever is called initd.
 set(TEST_INITRAMFS_ARCHIVE "${PROJECT_BINARY_DIR}/initramfs-test.cpio")
 add_initramfs("${TEST_INITRAMFS_ARCHIVE}" initd=systemtest testchild ${SERVICES})

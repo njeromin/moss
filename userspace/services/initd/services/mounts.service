@@ -1,0 +1,5 @@
+# Arrange discovered filesystems using root= and /etc/namespace, then load
+# any extra or overriding service files from /etc/services/.
+internal  mounts
+after     pci
+provides  mounts

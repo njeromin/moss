@@ -1,6 +1,8 @@
 add_library(libservices STATIC
     src/clock.c
+    src/config.c
     src/filesystem.c
+    src/manager.c
     src/partitions.c
     src/pci.c
     src/serial.c

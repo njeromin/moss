@@ -1,0 +1,5 @@
+# Platform UART serial console driver.
+program   ns16550d
+device    dtb:ns16550a
+after     mounts
+provides  console

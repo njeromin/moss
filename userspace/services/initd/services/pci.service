@@ -1,0 +1,5 @@
+# PCI bus enumerator and PCI device drivers.
+program   pcid
+device    pci
+after     clock
+provides  block rng console
