@@ -1,6 +1,7 @@
 #include "devices.h"
 
 #include <log.h>
+#include <string.h>
 #include <syscall.h>
 #include <common/fdt.h>
 #include <common/fdt_device.h>
@@ -135,18 +136,121 @@ static void use_disk(struct service_manager* manager, uint32_t disk) {
   }
 }
 
+static bool find_child_named(const void* dtb, const struct fdt_node* parent,
+                             const char* name, size_t len,
+                             struct fdt_node* child) {
+  if (fdt_first_child(dtb, parent, child) != 0) {
+    return false;
+  }
+  do {
+    const char* node_name;
+    size_t node_len;
+    if (fdt_node_name(dtb, child, &node_name, &node_len) == 0 &&
+        node_len == len && memcmp(node_name, name, len) == 0) {
+      return true;
+    }
+  } while (fdt_next_sibling(dtb, child, child) == 0);
+  return false;
+}
+
+static bool find_node_by_path(const void* dtb, const char* path, size_t len,
+                              struct fdt_node* out) {
+  if (len == 0 || path[0] != '/' || fdt_root(dtb, out) != 0) {
+    return false;
+  }
+  size_t pos = 1;
+  while (pos < len) {
+    size_t start = pos;
+    while (pos < len && path[pos] != '/') {
+      ++pos;
+    }
+    if (pos > start &&
+        !find_child_named(dtb, out, path + start, pos - start, out)) {
+      return false;
+    }
+    ++pos;
+  }
+  return true;
+}
+
+// Resolve /chosen/stdout-path (with optional ":baud" suffix and /aliases
+// lookup) to its device tree node.
+static bool find_stdout_node(const void* dtb, struct fdt_node* out) {
+  struct fdt_node chosen;
+  if (fdt_root(dtb, &chosen) != 0 ||
+      !find_child_named(dtb, &chosen, "chosen", 6, &chosen)) {
+    return false;
+  }
+  const char* path;
+  size_t len;
+  if (fdt_property_string(dtb, &chosen, "stdout-path", &path, &len) != 0 ||
+      len == 0) {
+    return false;
+  }
+  for (size_t i = 0; i < len; ++i) {
+    if (path[i] == ':') {
+      len = i;
+      break;
+    }
+  }
+  if (len == 0) {
+    return false;
+  }
+  if (path[0] == '/') {
+    return find_node_by_path(dtb, path, len, out);
+  }
+  // Alias form (e.g. "serial0"): resolve via /aliases/<alias>.
+  struct fdt_node aliases;
+  if (fdt_root(dtb, &aliases) != 0 ||
+      !find_child_named(dtb, &aliases, "aliases", 7, &aliases)) {
+    return false;
+  }
+  char alias[64];
+  if (len >= sizeof(alias)) {
+    return false;
+  }
+  memcpy(alias, path, len);
+  alias[len] = '\0';
+  const char* target;
+  size_t target_len;
+  if (fdt_property_string(dtb, &aliases, alias, &target, &target_len) != 0) {
+    return false;
+  }
+  return find_node_by_path(dtb, target, target_len, out);
+}
+
+struct console_match {
+  bool has_stdout;
+  struct fdt_node stdout_node;
+  bool found;
+  struct fdt_device device;
+};
+
+static void match_console_device(const struct fdt_device* device,
+                                 const char* problem, void* context) {
+  struct console_match* match = context;
+  if (problem != NULL || match->found) {
+    return;
+  }
+  if (match->has_stdout && device->node.offset != match->stdout_node.offset) {
+    return;
+  }
+  match->device = *device;
+  match->found = true;
+}
+
 bool devices_start_dtb(const struct service_spec* spec,
                        struct service_manager* manager, uint32_t wake,
                        uint64_t wake_bit) {
-  struct fdt_device device;
-  if (fdt_find_device(device_tree, spec->device_match, &device) != 0) {
-    return false;
-  }
   struct cpio_file driver;
   if (!devices_find_program(spec->program, &driver)) {
     return false;
   }
   if (service_string_list_contains(&spec->provides, "clock")) {
+    struct fdt_device device;
+    if (fdt_find_device(device_tree, spec->device_match, &device) != 0) {
+      return false;
+    }
     uint32_t date = CAP_SLOT_NULL;
     int err = clock_start(&device, &driver, &date);
     if (err != SYS_OK) {
@@ -162,8 +266,15 @@ bool devices_start_dtb(const struct service_spec* spec,
     return true;
   }
   if (service_string_list_contains(&spec->provides, "console")) {
+    struct console_match match = {0};
+    match.has_stdout = find_stdout_node(device_tree, &match.stdout_node);
+    fdt_for_each_device(device_tree, spec->device_match, match_console_device,
+                        &match);
+    if (!match.found) {
+      return false;
+    }
     uint32_t control = CAP_SLOT_NULL;
-    int err = serial_start_device(&device, &driver, &control);
+    int err = serial_start_device(&match.device, &driver, &control);
     if (err != SYS_OK) {
       log_line("initd: cannot use a serial port (error -%u)", (unsigned)-err);
       return false;
