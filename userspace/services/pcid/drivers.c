@@ -32,8 +32,8 @@ static int slice_device_caps(struct pci_function at,
   err = sys_memory_range_slice(CAP_SLOT_PCI_CONFIG, config_offset(at),
                                FRAME_SIZE, CAP_SLOT_ANY, &config_rw);
   if (err == SYS_OK) {
-    err = sys_cap_copy(config_rw, CAP_SLOT_CNODE, CAP_SLOT_ANY, CAP_RIGHT_READ,
-                       &caps[count]);
+    err = sys_cap_copy(config_rw, CAP_SLOT_CNODE, CAP_SLOT_ANY,
+                       CAP_RIGHT_READ | CAP_RIGHT_GRANT, &caps[count]);
     sys_cap_delete(config_rw);
   }
   if (err != SYS_OK) {

@@ -199,7 +199,9 @@ int pci_start_driver(const struct pci_device_request* request,
   }
   // Always give/consume the remaining incoming caps.
   int irq_err = program_give(&program, caps[0], PCI_DRIVER_SLOT_IRQ);
-  int cfg_err = program_give(&program, caps[1], PCI_DRIVER_SLOT_CONFIG);
+  int cfg_err = sys_cap_copy(caps[1], program.cnode, PCI_DRIVER_SLOT_CONFIG,
+                             CAP_RIGHT_READ, NULL);
+  sys_cap_delete(caps[1]);
   err = err == SYS_OK ? irq_err : err;
   err = err == SYS_OK ? cfg_err : err;
   size_t next_cap = 2;
