@@ -115,12 +115,15 @@ function(add_initramfs output)
 endfunction()
 
 set(SERVICES ext2d fatd goldfishrtcd ns16550d partd pcid virtioblkd virtioconsoled virtiorngd)
-set(INIT_SERVICE_FILES)
-foreach(service_name IN ITEMS clock pci mounts serial shell)
-    list(APPEND INIT_SERVICE_FILES
-        "etc/services/${service_name}.service=${CMAKE_CURRENT_SOURCE_DIR}/services/initd/services/${service_name}.service")
+file(GLOB_RECURSE INITRAMFS_FILES CONFIGURE_DEPENDS
+    RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/initramfs"
+    "${CMAKE_CURRENT_SOURCE_DIR}/initramfs/*")
+set(INITRAMFS_EXTRA_ENTRIES)
+foreach(rel_path IN LISTS INITRAMFS_FILES)
+    list(APPEND INITRAMFS_EXTRA_ENTRIES
+        "${rel_path}=${CMAKE_CURRENT_SOURCE_DIR}/initramfs/${rel_path}")
 endforeach()
-add_initramfs("${INITRAMFS_ARCHIVE}" initd shell ${SERVICES} ${INIT_SERVICE_FILES})
+add_initramfs("${INITRAMFS_ARCHIVE}" initd shell ${SERVICES} ${INITRAMFS_EXTRA_ENTRIES})
 # The kernel starts whatever is called initd.
 set(TEST_INITRAMFS_ARCHIVE "${PROJECT_BINARY_DIR}/initramfs-test.cpio")
 add_initramfs("${TEST_INITRAMFS_ARCHIVE}" initd=systemtest testchild ${SERVICES})
